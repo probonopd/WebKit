@@ -139,6 +139,7 @@ static void setUpPersistentCookieStorage(void)
 - (BOOL)_allowMediaCaptureFromURI:(const char *)uri audio:(BOOL)audio video:(BOOL)video;
 - (BOOL)_scriptDialog:(WebKitScriptDialog *)dialog;
 - (BOOL)_fileChooser:(WebKitFileChooserRequest *)request;
+- (BOOL)_authenticate:(WebKitAuthenticationRequest *)request;
 - (void)_progressChanged;
 - (void)_downloadStarted:(WebDownload *)download;
 - (NSString *)_destinationForDownload:(WebDownload *)download suggestedFilename:(NSString *)name;
@@ -210,6 +211,12 @@ static gboolean onRunFileChooser(WebKitWebView *v, WebKitFileChooserRequest *req
 {
     (void)v;
     return [(WebView *)data _fileChooser:request];
+}
+
+static gboolean onAuthenticate(WebKitWebView *v, WebKitAuthenticationRequest *request, gpointer data)
+{
+    (void)v;
+    return [(WebView *)data _authenticate:request];
 }
 
 /* Answers one file chooser request, once; dropped unanswered, it cancels. */
@@ -560,6 +567,8 @@ static void watchDownloads(void)
                      G_CALLBACK(onScriptDialog), self);
     g_signal_connect(IMPL->webView, "run-file-chooser",
                      G_CALLBACK(onRunFileChooser), self);
+    g_signal_connect(IMPL->webView, "authenticate",
+                     G_CALLBACK(onAuthenticate), self);
     g_signal_connect(IMPL->webView, "notify::estimated-load-progress",
                      G_CALLBACK(onProgressChanged), self);
     g_signal_connect(IMPL->webView, "create",
@@ -789,6 +798,59 @@ static SEL selectorForDialog(WebKitScriptDialogType type)
         return;   /* the listener cancels when it goes */
     [d webView:self runOpenPanelForFileButtonWithResultListener:listener
         allowMultipleFiles:[listener allowsMultipleFiles]];
+}
+
+static SEL credentialSelector(void)
+{
+    return @selector(webView:credentialForAuthenticationChallengeOnHost:port:realm:isProxy:previousFailureCount:);
+}
+
+/* Client certificates have no API here: WebKit's default (none) stands. */
+- (BOOL)_authenticate:(WebKitAuthenticationRequest *)request
+{
+    if (webkit_authentication_request_get_scheme(request)
+            == WEBKIT_AUTHENTICATION_SCHEME_CLIENT_CERTIFICATE_REQUESTED
+        || ![IMPL->uiDelegate respondsToSelector:credentialSelector()])
+        return NO;
+    g_object_ref(request);
+    [self performSelector:@selector(_answerAuthentication:)
+               withObject:[NSValue valueWithPointer:request]
+               afterDelay:0];
+    return YES;
+}
+
+- (void)_answerAuthentication:(NSValue *)value
+{
+    WebKitAuthenticationRequest *request = [value pointerValue];
+    id d = IMPL->uiDelegate;
+    NSURLCredential *credential = nil;
+
+    if ([d respondsToSelector:credentialSelector()]) {
+        const char *host = webkit_authentication_request_get_host(request);
+        const char *realm = webkit_authentication_request_get_realm(request);
+        credential = [d webView:self
+            credentialForAuthenticationChallengeOnHost:host ? [NSString stringWithUTF8String:host] : @""
+                                                  port:webkit_authentication_request_get_port(request)
+                                                 realm:realm ? [NSString stringWithUTF8String:realm] : @""
+                                               isProxy:webkit_authentication_request_is_for_proxy(request)
+                                  previousFailureCount:webkit_authentication_request_is_retry(request) ? 1 : 0];
+    }
+    if (credential) {
+        WebKitCredentialPersistence persistence =
+            [credential persistence] == NSURLCredentialPersistenceNone
+                ? WEBKIT_CREDENTIAL_PERSISTENCE_NONE
+                : [credential persistence] == NSURLCredentialPersistencePermanent
+                    ? WEBKIT_CREDENTIAL_PERSISTENCE_PERMANENT
+                    : WEBKIT_CREDENTIAL_PERSISTENCE_FOR_SESSION;
+        WebKitCredential *c = webkit_credential_new([[credential user] UTF8String],
+                                                    [[credential password] UTF8String],
+                                                    persistence);
+        webkit_authentication_request_authenticate(request, c);
+        webkit_credential_free(c);
+    } else {
+        webkit_authentication_request_cancel(request);
+    }
+    g_object_unref(request);
 }
 
 - (void)_locationChangedWithinPage

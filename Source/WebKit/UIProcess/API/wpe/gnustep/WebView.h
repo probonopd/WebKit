@@ -73,6 +73,17 @@ enum {
 /* YES lets the page be left. */
 - (BOOL)webView:(WebView *)sender runBeforeUnloadConfirmPanelWithMessage:(NSString *)message
     initiatedByFrame:(WebFrame *)frame;
+/* A site, or a proxy, asks for a user name and password (HTTP
+ * authentication). Return the credential to log in with, or nil to cancel.
+ * previousFailureCount is not 0 when the last answer was refused. Sent from
+ * the run loop, like the dialogs above. Without this method nothing is sent
+ * and the site's refusal is shown. */
+- (NSURLCredential *)webView:(WebView *)sender
+    credentialForAuthenticationChallengeOnHost:(NSString *)host
+                                          port:(NSInteger)port
+                                         realm:(NSString *)realm
+                                       isProxy:(BOOL)isProxy
+                          previousFailureCount:(NSUInteger)previousFailureCount;
 /* A file input was clicked. Answer through resultListener, now or later
  * (from a sheet, say). Without this method no file can be chosen. */
 - (void)webView:(WebView *)sender
