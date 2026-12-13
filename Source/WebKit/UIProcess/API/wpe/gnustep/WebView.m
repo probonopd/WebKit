@@ -3,6 +3,7 @@
 #import "GSWebFrameInternal.h"
 #import "GSWebBackForwardListInternal.h"
 #import "GSWebPreferences.h"
+#import "GSWebCertificateInternal.h"
 #import "GSWebDownloadInternal.h"
 
 #include <wpe/webkit.h>
@@ -33,6 +34,7 @@ typedef struct GSWebViewImpl {
     gint64           lastWPEClipboardCount;
     NSInteger        lastPasteboardCount;
     NSTimer         *clipboardTimer;      /* keeps the two clipboards in step */
+    BOOL             insecureContent;     /* since the last load started */
 } GSWebViewImpl;
 
 #define IMPL ((GSWebViewImpl *)_impl)
@@ -140,6 +142,9 @@ static void setUpPersistentCookieStorage(void)
 - (BOOL)_scriptDialog:(WebKitScriptDialog *)dialog;
 - (BOOL)_fileChooser:(WebKitFileChooserRequest *)request;
 - (BOOL)_authenticate:(WebKitAuthenticationRequest *)request;
+- (BOOL)_failedWithCertificate:(GTlsCertificate *)certificate errors:(GTlsCertificateFlags)errors
+                        forURI:(const char *)uri;
+- (void)_noteInsecureContent;
 - (void)_progressChanged;
 - (void)_downloadStarted:(WebDownload *)download;
 - (NSString *)_destinationForDownload:(WebDownload *)download suggestedFilename:(NSString *)name;
@@ -211,6 +216,20 @@ static gboolean onRunFileChooser(WebKitWebView *v, WebKitFileChooserRequest *req
 {
     (void)v;
     return [(WebView *)data _fileChooser:request];
+}
+
+static gboolean onTLSErrors(WebKitWebView *v, const char *uri, GTlsCertificate *certificate,
+                            GTlsCertificateFlags errors, gpointer data)
+{
+    (void)v;
+    return [(WebView *)data _failedWithCertificate:certificate errors:errors forURI:uri];
+}
+
+static void onInsecureContent(WebKitWebView *v, WebKitInsecureContentEvent event, gpointer data)
+{
+    (void)v;
+    (void)event;
+    [(WebView *)data _noteInsecureContent];
 }
 
 static gboolean onAuthenticate(WebKitWebView *v, WebKitAuthenticationRequest *request, gpointer data)
@@ -569,6 +588,10 @@ static void watchDownloads(void)
                      G_CALLBACK(onRunFileChooser), self);
     g_signal_connect(IMPL->webView, "authenticate",
                      G_CALLBACK(onAuthenticate), self);
+    g_signal_connect(IMPL->webView, "load-failed-with-tls-errors",
+                     G_CALLBACK(onTLSErrors), self);
+    g_signal_connect(IMPL->webView, "insecure-content-detected",
+                     G_CALLBACK(onInsecureContent), self);
     g_signal_connect(IMPL->webView, "notify::estimated-load-progress",
                      G_CALLBACK(onProgressChanged), self);
     g_signal_connect(IMPL->webView, "create",
@@ -664,6 +687,7 @@ static void watchDownloads(void)
     id d = IMPL->frameLoadDelegate;
     switch (event) {
     case WEBKIT_LOAD_STARTED:
+        IMPL->insecureContent = NO;
         [[NSNotificationCenter defaultCenter]
             postNotificationName:WebViewProgressStartedNotification object:self];
         if ([d respondsToSelector:@selector(webView:didStartProvisionalLoadForFrame:)])
@@ -798,6 +822,55 @@ static SEL selectorForDialog(WebKitScriptDialogType type)
         return;   /* the listener cancels when it goes */
     [d webView:self runOpenPanelForFileButtonWithResultListener:listener
         allowMultipleFiles:[listener allowsMultipleFiles]];
+}
+
+- (BOOL)_failedWithCertificate:(GTlsCertificate *)certificate errors:(GTlsCertificateFlags)errors
+                        forURI:(const char *)uri
+{
+    id d = IMPL->frameLoadDelegate;
+    if (![d respondsToSelector:@selector(webView:didFailLoadWithCertificate:errors:forURL:)])
+        return NO;
+    [d webView:self didFailLoadWithCertificate:[WebCertificate _certificateWithTLSCertificate:certificate]
+        errors:(NSUInteger)errors
+        forURL:uri ? [NSString stringWithUTF8String:uri] : @""];
+    return YES;
+}
+
+- (WebCertificate *)serverCertificate
+{
+    GTlsCertificate *certificate = NULL;
+    GTlsCertificateFlags errors = 0;
+    if (!IMPL->webView || !webkit_web_view_get_tls_info(IMPL->webView, &certificate, &errors))
+        return nil;
+    return [WebCertificate _certificateWithTLSCertificate:certificate];
+}
+
+- (NSUInteger)certificateErrors
+{
+    GTlsCertificate *certificate = NULL;
+    GTlsCertificateFlags errors = 0;
+    if (!IMPL->webView || !webkit_web_view_get_tls_info(IMPL->webView, &certificate, &errors))
+        return 0;
+    return (NSUInteger)errors;
+}
+
+- (void)_noteInsecureContent
+{
+    IMPL->insecureContent = YES;
+}
+
+- (BOOL)hasInsecureContent
+{
+    return IMPL->insecureContent;
+}
+
+- (void)allowCertificate:(WebCertificate *)certificate forHost:(NSString *)host
+{
+    if (!IMPL->webView || !certificate || ![host length])
+        return;
+    webkit_network_session_allow_tls_certificate_for_host(
+        webkit_web_view_get_network_session(IMPL->webView),
+        (GTlsCertificate *)[certificate _tlsCertificate], [host UTF8String]);
 }
 
 static SEL credentialSelector(void)

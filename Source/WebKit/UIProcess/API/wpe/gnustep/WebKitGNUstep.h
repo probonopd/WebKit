@@ -27,6 +27,7 @@
 #define WebKitGNUstep_h
 
 #import <WebKit/WebBackForwardList.h>
+#import <WebKit/WebCertificate.h>
 #import <WebKit/WebDataSource.h>
 #import <WebKit/WebDownload.h>
 #import <WebKit/WebFrame.h>

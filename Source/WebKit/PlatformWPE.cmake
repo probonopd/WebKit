@@ -666,6 +666,7 @@ if (ENABLE_WPE_GNUSTEP_API)
     set(WPE_GNUSTEP_API_SOURCES
         UIProcess/API/wpe/gnustep/GSWebRunLoop.m
         UIProcess/API/wpe/gnustep/GSWebBackForwardList.m
+        UIProcess/API/wpe/gnustep/GSWebCertificate.m
         UIProcess/API/wpe/gnustep/GSWebDataSource.m
         UIProcess/API/wpe/gnustep/GSWebDownload.m
         UIProcess/API/wpe/gnustep/GSWebFrame.m
@@ -738,6 +739,11 @@ if (ENABLE_WPE_GNUSTEP_API)
     install(FILES ${WPE_GNUSTEP_API_DIR}/GSWebDataSource.h
         DESTINATION "${WPE_GNUSTEP_FRAMEWORK_VERSION_DIR}/Headers"
         RENAME WebDataSource.h
+        COMPONENT "Development"
+    )
+    install(FILES ${WPE_GNUSTEP_API_DIR}/GSWebCertificate.h
+        DESTINATION "${WPE_GNUSTEP_FRAMEWORK_VERSION_DIR}/Headers"
+        RENAME WebCertificate.h
         COMPONENT "Development"
     )
     install(FILES ${WPE_GNUSTEP_API_DIR}/GSWebDownload.h

@@ -8,6 +8,7 @@
 @class WebPreferences;
 @class WebBackForwardList;
 @class WebDownload;
+@class WebCertificate;
 
 extern NSString * const WebViewProgressStartedNotification;
 extern NSString * const WebViewProgressFinishedNotification;
@@ -34,6 +35,12 @@ enum {
  * or history.pushState/replaceState, as single-page sites such as GitHub
  * navigate. mainFrameURL is the new address. */
 - (void)webView:(WebView *)sender didChangeLocationWithinPageForFrame:(id)frame;
+/* The site's certificate was not good enough (WebCertificateError... bits
+ * in errors), so the page at url was not loaded. WebView's
+ * -allowCertificate:forHost: lets a load go ahead regardless. Without this
+ * method the load fails as any other does (didFailLoadWithError:). */
+- (void)webView:(WebView *)sender didFailLoadWithCertificate:(WebCertificate *)certificate
+         errors:(NSUInteger)errors forURL:(NSString *)url;
 @end
 
 /* The answer to a page's file input: the files the user chose, or none.
@@ -128,6 +135,17 @@ enum {
 - (BOOL)canGoForward;
 - (double)estimatedProgress;
 - (BOOL)isLoading;
+
+/* How the page was loaded: the certificate the site presented (nil when the
+ * page did not come over TLS), what is wrong with it (WebCertificateError...
+ * bits; 0 when nothing is), and whether the page loaded anything without
+ * encryption, which an attacker could have read or changed. */
+- (WebCertificate *)serverCertificate;
+- (NSUInteger)certificateErrors;
+- (BOOL)hasInsecureContent;
+/* Loads from host go ahead with this certificate, whatever is wrong with it,
+ * until the application quits: the user decided to trust it. */
+- (void)allowCertificate:(WebCertificate *)certificate forHost:(NSString *)host;
 
 /* Classic WebKit spellings of the above, for applications written against
  * Apple's API. */
