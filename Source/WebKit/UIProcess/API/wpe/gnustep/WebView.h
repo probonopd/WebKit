@@ -36,6 +36,14 @@ enum {
 - (void)webView:(WebView *)sender didChangeLocationWithinPageForFrame:(id)frame;
 @end
 
+/* The answer to a page's file input: the files the user chose, or none.
+ * Answer once; an answer never given counts as cancel. */
+@protocol WebOpenPanelResultListener <NSObject>
+- (void)chooseFilename:(NSString *)fileName;
+- (void)chooseFilenames:(NSArray *)fileNames;
+- (void)cancel;
+@end
+
 /* Sent when the page asks for a new window (window.open, target=_blank).
  * The application creates the view and the window that shows it. */
 @protocol WebUIDelegate <NSObject>
@@ -51,6 +59,25 @@ enum {
  * user itself, with its own prompt, before anything is captured. */
 - (BOOL)webView:(WebView *)sender shouldAllowMediaCaptureFromOrigin:(NSString *)origin
           audio:(BOOL)audio video:(BOOL)video;
+/* alert(), confirm() and prompt(), and the question a page may ask before it
+ * is left (onbeforeunload). The page's script waits for the answer. These
+ * are sent from the run loop, never from inside WebKit, so they may run a
+ * modal panel. Without them the page gets WebKit's own answer. */
+- (void)webView:(WebView *)sender runJavaScriptAlertPanelWithMessage:(NSString *)message
+    initiatedByFrame:(WebFrame *)frame;
+- (BOOL)webView:(WebView *)sender runJavaScriptConfirmPanelWithMessage:(NSString *)message
+    initiatedByFrame:(WebFrame *)frame;
+/* nil when the user cancelled. */
+- (NSString *)webView:(WebView *)sender runJavaScriptTextInputPanelWithPrompt:(NSString *)prompt
+          defaultText:(NSString *)defaultText initiatedByFrame:(WebFrame *)frame;
+/* YES lets the page be left. */
+- (BOOL)webView:(WebView *)sender runBeforeUnloadConfirmPanelWithMessage:(NSString *)message
+    initiatedByFrame:(WebFrame *)frame;
+/* A file input was clicked. Answer through resultListener, now or later
+ * (from a sheet, say). Without this method no file can be chosen. */
+- (void)webView:(WebView *)sender
+    runOpenPanelForFileButtonWithResultListener:(id<WebOpenPanelResultListener>)resultListener
+                             allowMultipleFiles:(BOOL)allowMultipleFiles;
 @end
 
 /* Downloads: a link or page that leads to a file WebKit does not display

@@ -137,6 +137,8 @@ static void setUpPersistentCookieStorage(void)
 - (void)_titleChanged;
 - (void)_locationChangedWithinPage;
 - (BOOL)_allowMediaCaptureFromURI:(const char *)uri audio:(BOOL)audio video:(BOOL)video;
+- (BOOL)_scriptDialog:(WebKitScriptDialog *)dialog;
+- (BOOL)_fileChooser:(WebKitFileChooserRequest *)request;
 - (void)_progressChanged;
 - (void)_downloadStarted:(WebDownload *)download;
 - (NSString *)_destinationForDownload:(WebDownload *)download suggestedFilename:(NSString *)name;
@@ -197,6 +199,81 @@ static gboolean onPermissionRequest(WebKitWebView *v, WebKitPermissionRequest *r
         webkit_permission_request_deny(request);
     return TRUE;
 }
+
+static gboolean onScriptDialog(WebKitWebView *v, WebKitScriptDialog *dialog, gpointer data)
+{
+    (void)v;
+    return [(WebView *)data _scriptDialog:dialog];
+}
+
+static gboolean onRunFileChooser(WebKitWebView *v, WebKitFileChooserRequest *request, gpointer data)
+{
+    (void)v;
+    return [(WebView *)data _fileChooser:request];
+}
+
+/* Answers one file chooser request, once; dropped unanswered, it cancels. */
+@interface GSWebOpenPanelListener : NSObject <WebOpenPanelResultListener>
+{
+    WebKitFileChooserRequest *_request;
+}
+- (id)initWithRequest:(WebKitFileChooserRequest *)request;
+- (BOOL)allowsMultipleFiles;
+@end
+
+@implementation GSWebOpenPanelListener
+
+- (id)initWithRequest:(WebKitFileChooserRequest *)request
+{
+    if ((self = [super init]))
+        _request = g_object_ref(request);
+    return self;
+}
+
+- (BOOL)allowsMultipleFiles
+{
+    return _request && webkit_file_chooser_request_get_select_multiple(_request);
+}
+
+- (void)_finish
+{
+    g_object_unref(_request);
+    _request = NULL;
+}
+
+- (void)chooseFilenames:(NSArray *)fileNames
+{
+    if (!_request)
+        return;
+    NSUInteger n = [fileNames count], i;
+    const gchar **files = g_new0(const gchar *, n + 1);
+    for (i = 0; i < n; i++)
+        files[i] = [[fileNames objectAtIndex:i] fileSystemRepresentation];
+    webkit_file_chooser_request_select_files(_request, files);
+    g_free(files);
+    [self _finish];
+}
+
+- (void)chooseFilename:(NSString *)fileName
+{
+    [self chooseFilenames:fileName ? [NSArray arrayWithObject:fileName] : [NSArray array]];
+}
+
+- (void)cancel
+{
+    if (!_request)
+        return;
+    webkit_file_chooser_request_cancel(_request);
+    [self _finish];
+}
+
+- (void)dealloc
+{
+    [self cancel];
+    [super dealloc];
+}
+
+@end
 
 static void onURIChanged(GObject *o, GParamSpec *p, gpointer data)
 {
@@ -479,6 +556,10 @@ static void watchDownloads(void)
                      G_CALLBACK(onURIChanged), self);
     g_signal_connect(IMPL->webView, "permission-request",
                      G_CALLBACK(onPermissionRequest), self);
+    g_signal_connect(IMPL->webView, "script-dialog",
+                     G_CALLBACK(onScriptDialog), self);
+    g_signal_connect(IMPL->webView, "run-file-chooser",
+                     G_CALLBACK(onRunFileChooser), self);
     g_signal_connect(IMPL->webView, "notify::estimated-load-progress",
                      G_CALLBACK(onProgressChanged), self);
     g_signal_connect(IMPL->webView, "create",
@@ -619,6 +700,95 @@ static void watchDownloads(void)
                             : [NSString stringWithUTF8String:uri];
     }
     return [d webView:self shouldAllowMediaCaptureFromOrigin:origin audio:audio video:video];
+}
+
+static SEL selectorForDialog(WebKitScriptDialogType type)
+{
+    switch (type) {
+    case WEBKIT_SCRIPT_DIALOG_ALERT:
+        return @selector(webView:runJavaScriptAlertPanelWithMessage:initiatedByFrame:);
+    case WEBKIT_SCRIPT_DIALOG_CONFIRM:
+        return @selector(webView:runJavaScriptConfirmPanelWithMessage:initiatedByFrame:);
+    case WEBKIT_SCRIPT_DIALOG_PROMPT:
+        return @selector(webView:runJavaScriptTextInputPanelWithPrompt:defaultText:initiatedByFrame:);
+    case WEBKIT_SCRIPT_DIALOG_BEFORE_UNLOAD_CONFIRM:
+        return @selector(webView:runBeforeUnloadConfirmPanelWithMessage:initiatedByFrame:);
+    }
+    return NULL;
+}
+
+/* Kept and answered from the run loop: the delegate may run a modal panel,
+ * which must not happen inside WebKit's own signal. */
+- (BOOL)_scriptDialog:(WebKitScriptDialog *)dialog
+{
+    SEL sel = selectorForDialog(webkit_script_dialog_get_dialog_type(dialog));
+    if (!sel || ![IMPL->uiDelegate respondsToSelector:sel])
+        return NO;
+    webkit_script_dialog_ref(dialog);
+    [self performSelector:@selector(_answerScriptDialog:)
+               withObject:[NSValue valueWithPointer:dialog]
+               afterDelay:0];
+    return YES;
+}
+
+- (void)_answerScriptDialog:(NSValue *)value
+{
+    WebKitScriptDialog *dialog = [value pointerValue];
+    WebKitScriptDialogType type = webkit_script_dialog_get_dialog_type(dialog);
+    id d = IMPL->uiDelegate;
+    const char *m = webkit_script_dialog_get_message(dialog);
+    NSString *message = m ? [NSString stringWithUTF8String:m] : @"";
+
+    /* The delegate may have changed since: then WebKit's answer stands. */
+    if ([d respondsToSelector:selectorForDialog(type)]) {
+        switch (type) {
+        case WEBKIT_SCRIPT_DIALOG_ALERT:
+            [d webView:self runJavaScriptAlertPanelWithMessage:message initiatedByFrame:[self mainFrame]];
+            break;
+        case WEBKIT_SCRIPT_DIALOG_CONFIRM:
+            webkit_script_dialog_confirm_set_confirmed(dialog,
+                [d webView:self runJavaScriptConfirmPanelWithMessage:message
+                    initiatedByFrame:[self mainFrame]]);
+            break;
+        case WEBKIT_SCRIPT_DIALOG_BEFORE_UNLOAD_CONFIRM:
+            webkit_script_dialog_confirm_set_confirmed(dialog,
+                [d webView:self runBeforeUnloadConfirmPanelWithMessage:message
+                    initiatedByFrame:[self mainFrame]]);
+            break;
+        case WEBKIT_SCRIPT_DIALOG_PROMPT: {
+            const char *def = webkit_script_dialog_prompt_get_default_text(dialog);
+            NSString *text = [d webView:self runJavaScriptTextInputPanelWithPrompt:message
+                            defaultText:def ? [NSString stringWithUTF8String:def] : @""
+                       initiatedByFrame:[self mainFrame]];
+            /* Left unset, prompt() returns null, as for Cancel. */
+            if (text)
+                webkit_script_dialog_prompt_set_text(dialog, [text UTF8String]);
+            break;
+        }
+        }
+    }
+    webkit_script_dialog_close(dialog);
+    webkit_script_dialog_unref(dialog);
+}
+
+- (BOOL)_fileChooser:(WebKitFileChooserRequest *)request
+{
+    SEL sel = @selector(webView:runOpenPanelForFileButtonWithResultListener:allowMultipleFiles:);
+    if (![IMPL->uiDelegate respondsToSelector:sel])
+        return NO;
+    GSWebOpenPanelListener *listener = [[GSWebOpenPanelListener alloc] initWithRequest:request];
+    [self performSelector:@selector(_runOpenPanel:) withObject:listener afterDelay:0];
+    [listener release];
+    return YES;
+}
+
+- (void)_runOpenPanel:(GSWebOpenPanelListener *)listener
+{
+    id d = IMPL->uiDelegate;
+    if (![d respondsToSelector:@selector(webView:runOpenPanelForFileButtonWithResultListener:allowMultipleFiles:)])
+        return;   /* the listener cancels when it goes */
+    [d webView:self runOpenPanelForFileButtonWithResultListener:listener
+        allowMultipleFiles:[listener allowsMultipleFiles]];
 }
 
 - (void)_locationChangedWithinPage
