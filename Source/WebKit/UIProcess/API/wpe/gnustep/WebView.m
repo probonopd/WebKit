@@ -175,6 +175,7 @@ static BOOL sPreventsCrossSiteTracking;
 - (void)_askPolicyDelegate:(NSArray *)question;
 - (void)_webProcessTerminated:(NSNumber *)reason;
 - (void)_responsivenessChanged:(NSNumber *)responsive;
+- (void)_captureStateChanged;
 - (void)_progressChanged;
 - (void)_downloadStarted:(WebDownload *)download;
 - (NSString *)_destinationForDownload:(WebDownload *)download suggestedFilename:(NSString *)name;
@@ -469,6 +470,13 @@ static void onResponsivenessChanged(GObject *o, GParamSpec *p, gpointer data)
                           withObject:[NSNumber numberWithBool:
                               webkit_web_view_get_is_web_process_responsive(WEBKIT_WEB_VIEW(o))]
                           afterDelay:0];
+}
+
+static void onCaptureStateChanged(GObject *o, GParamSpec *p, gpointer data)
+{
+    (void)o;
+    (void)p;
+    [(WebView *)data performSelector:@selector(_captureStateChanged) withObject:nil afterDelay:0];
 }
 
 static gboolean onAuthenticate(WebKitWebView *v, WebKitAuthenticationRequest *request, gpointer data)
@@ -876,6 +884,10 @@ static void watchDownloads(void)
                      G_CALLBACK(onWebProcessTerminated), self);
     g_signal_connect(IMPL->webView, "notify::is-web-process-responsive",
                      G_CALLBACK(onResponsivenessChanged), self);
+    g_signal_connect(IMPL->webView, "notify::camera-capture-state",
+                     G_CALLBACK(onCaptureStateChanged), self);
+    g_signal_connect(IMPL->webView, "notify::microphone-capture-state",
+                     G_CALLBACK(onCaptureStateChanged), self);
     g_signal_connect(IMPL->webView, "decide-policy",
                      G_CALLBACK(onDecidePolicy), self);
     g_object_set_data(G_OBJECT(IMPL->webView), "gs-webview", self);
@@ -1241,6 +1253,46 @@ static SEL selectorForDialog(WebKitScriptDialogType type)
     if (IMPL->webView) {
         webkit_web_view_terminate_web_process(IMPL->webView);
     }
+}
+
+static WebMediaCaptureState captureState(WebKitMediaCaptureState state)
+{
+    switch (state) {
+    case WEBKIT_MEDIA_CAPTURE_STATE_ACTIVE:
+        return WebMediaCaptureActive;
+    case WEBKIT_MEDIA_CAPTURE_STATE_MUTED:
+        return WebMediaCaptureMuted;
+    default:
+        return WebMediaCaptureNone;
+    }
+}
+
+- (WebMediaCaptureState)cameraCaptureState
+{
+    return IMPL->webView ? captureState(webkit_web_view_get_camera_capture_state(IMPL->webView))
+                         : WebMediaCaptureNone;
+}
+
+- (WebMediaCaptureState)microphoneCaptureState
+{
+    return IMPL->webView ? captureState(webkit_web_view_get_microphone_capture_state(IMPL->webView))
+                         : WebMediaCaptureNone;
+}
+
+- (void)stopMediaCapture
+{
+    if (!IMPL->webView)
+        return;
+    webkit_web_view_set_camera_capture_state(IMPL->webView, WEBKIT_MEDIA_CAPTURE_STATE_NONE);
+    webkit_web_view_set_microphone_capture_state(IMPL->webView, WEBKIT_MEDIA_CAPTURE_STATE_NONE);
+}
+
+- (void)_captureStateChanged
+{
+    id d = IMPL->uiDelegate;
+
+    if ([d respondsToSelector:@selector(webViewMediaCaptureStateDidChange:)])
+        [d webViewMediaCaptureStateDidChange:self];
 }
 
 - (void)_webProcessTerminated:(NSNumber *)reason
@@ -1926,6 +1978,11 @@ static void onJSFinished(GObject *src, GAsyncResult *res, gpointer data)
      * messages (errors included) are printed on the application's stdout. */
     if (getenv("WEBKIT_CONSOLE_STDOUT"))
         g_object_set(settings, "enable-write-console-messages-to-stdout", TRUE, NULL);
+    /* For testing pages that capture on a machine without a camera or
+     * microphone: with WEBKIT_MOCK_CAPTURE_DEVICES set, WebKit offers
+     * pretend ones. */
+    if (getenv("WEBKIT_MOCK_CAPTURE_DEVICES"))
+        g_object_set(settings, "enable-mock-capture-devices", TRUE, NULL);
 }
 
 /* ---- History ---- */

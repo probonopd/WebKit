@@ -70,6 +70,13 @@ typedef NSUInteger WebPermissions;
 - (void)deny;
 @end
 
+/* Whether a page uses the camera or the microphone at the moment. */
+typedef enum {
+    WebMediaCaptureNone,
+    WebMediaCaptureActive,
+    WebMediaCaptureMuted   /* the page has it, and paused it */
+} WebMediaCaptureState;
+
 /* Why the process that ran a view's page has gone. */
 typedef enum {
     WebProcessCrashed,
@@ -133,6 +140,9 @@ typedef enum {
 /* The page's process stopped answering (a script that never ends keeps it
  * busy), or answers again. -terminateWebProcess ends one that does not. */
 - (void)webView:(WebView *)sender webProcessDidBecomeResponsive:(BOOL)responsive;
+/* The page started or stopped using the camera or the microphone; see
+ * -cameraCaptureState and -microphoneCaptureState. Sent from the run loop. */
+- (void)webViewMediaCaptureStateDidChange:(WebView *)sender;
 @end
 
 /* Downloads: a link or page that leads to a file WebKit does not display
@@ -236,6 +246,12 @@ extern NSString *const WebActionIsRedirectKey;
 /* Ends the process running the page, for one that no longer answers; the
  * UI delegate hears webView:webProcessDidTerminate: as after a crash. */
 - (void)terminateWebProcess;
+
+- (WebMediaCaptureState)cameraCaptureState;
+- (WebMediaCaptureState)microphoneCaptureState;
+/* Takes the camera and the microphone away from the page; it has to ask
+ * for them again. */
+- (void)stopMediaCapture;
 
 /* Classic WebKit spellings of the above, for applications written against
  * Apple's API. */
