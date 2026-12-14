@@ -111,6 +111,13 @@ typedef enum {
  * is no location provider, so pages are told no. */
 - (void)webView:(WebView *)sender decidePermissions:(WebPermissions)permissions
       forOrigin:(NSString *)origin decisionListener:(id<WebPermissionDecisionListener>)listener;
+/* With cross-site tracking prevented, a frame from another site (a sign-in
+ * box, a comment section) asks to use its cookies and storage while the
+ * user is on site (document.requestStorageAccess). domain and site are
+ * registrable domains. Answer through listener; without this method the
+ * answer is no. WebKit remembers what was allowed. Sent from the run loop. */
+- (void)webView:(WebView *)sender decideStorageAccessForDomain:(NSString *)domain
+         onSite:(NSString *)site decisionListener:(id<WebPermissionDecisionListener>)listener;
 /* alert(), confirm() and prompt(), and the question a page may ask before it
  * is left (onbeforeunload). The page's script waits for the answer. These
  * are sent from the run loop, never from inside WebKit, so they may run a

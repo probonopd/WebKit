@@ -211,6 +211,8 @@ static BOOL sPreventsCrossSiteTracking;
 - (void)_locationChangedWithinPage;
 - (BOOL)_decidePermissions:(WebPermissions)permissions request:(WebKitPermissionRequest *)request;
 - (void)_askPermission:(NSArray *)question;
+- (BOOL)_decideStorageAccess:(WebKitPermissionRequest *)request;
+- (void)_askStorageAccess:(NSArray *)question;
 - (BOOL)_scriptDialog:(WebKitScriptDialog *)dialog;
 - (void)_showOptionMenu:(NSArray *)question;
 - (void)_optionChosen:(id)sender;
@@ -402,6 +404,8 @@ static gboolean onPermissionRequest(WebKitWebView *v, WebKitPermissionRequest *r
             permissions |= WebPermissionMicrophone;
     } else if (WEBKIT_IS_NOTIFICATION_PERMISSION_REQUEST(request)) {
         permissions = WebPermissionNotifications;
+    } else if (WEBKIT_IS_WEBSITE_DATA_ACCESS_PERMISSION_REQUEST(request)) {
+        return [(WebView *)data _decideStorageAccess:request];
     }
     if (!permissions)
         return FALSE;
@@ -1202,6 +1206,36 @@ static void releasePrivateSession(void)
         return;   /* the listener denies when it goes */
     [d webView:self decidePermissions:[[question objectAtIndex:0] unsignedIntegerValue]
         forOrigin:[question objectAtIndex:1] decisionListener:[question objectAtIndex:2]];
+}
+
+- (BOOL)_decideStorageAccess:(WebKitPermissionRequest *)request
+{
+    WebKitWebsiteDataAccessPermissionRequest *access =
+        WEBKIT_WEBSITE_DATA_ACCESS_PERMISSION_REQUEST(request);
+    const char *domain = webkit_website_data_access_permission_request_get_requesting_domain(access);
+    const char *site = webkit_website_data_access_permission_request_get_current_domain(access);
+
+    if (![IMPL->uiDelegate respondsToSelector:
+            @selector(webView:decideStorageAccessForDomain:onSite:decisionListener:)])
+        return FALSE;   /* WebKit denies it */
+    /* The delegate may run a sheet; it must not from inside WebKit. */
+    [self performSelector:@selector(_askStorageAccess:)
+               withObject:[NSArray arrayWithObjects:
+                              [NSString stringWithUTF8String:domain ? domain : ""],
+                              [NSString stringWithUTF8String:site ? site : ""],
+                              [[[GSWebPermissionListener alloc] initWithRequest:request] autorelease],
+                              nil]
+               afterDelay:0];
+    return TRUE;
+}
+
+- (void)_askStorageAccess:(NSArray *)question
+{
+    id d = IMPL->uiDelegate;
+    if (![d respondsToSelector:@selector(webView:decideStorageAccessForDomain:onSite:decisionListener:)])
+        return;   /* the listener denies when it goes */
+    [d webView:self decideStorageAccessForDomain:[question objectAtIndex:0]
+        onSite:[question objectAtIndex:1] decisionListener:[question objectAtIndex:2]];
 }
 
 static SEL selectorForDialog(WebKitScriptDialogType type)
