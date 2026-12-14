@@ -21,6 +21,7 @@ typedef struct GSWebViewImpl {
     WPEDisplay      *display;
     WebKitWebView   *webView;
     BOOL             relatedPending;      /* made for window.open(), not yet handed to WebKit */
+    BOOL             isPrivate;           /* uses sPrivateSession */
     WPEView         *wpeView;
     NSBitmapImageRep *rep;      /* current frame, RGBA premultiplied */
     WebView         *owner;     /* unretained back-pointer */
@@ -798,12 +799,42 @@ static void watchDownloads(void)
                      G_CALLBACK(onDownloadStarted), NULL);
 }
 
+/* ---- Private browsing ----
+ * One session in memory for all private views, so a private window's tabs
+ * and the pages they open share a sign-in, as in other browsers; made with
+ * the first private view and dropped with the last, so the next private
+ * window starts with nothing. */
+static WebKitNetworkSession *sPrivateSession;
+static unsigned sPrivateViews;
+static BOOL sCreatingPrivate;   /* for -_setUpWebView, from the initializer */
+
+static WebKitNetworkSession *retainPrivateSession(void)
+{
+    if (!sPrivateSession) {
+        sPrivateSession = webkit_network_session_new_ephemeral();
+        webkit_network_session_set_itp_enabled(sPrivateSession, sPreventsCrossSiteTracking);
+        g_signal_connect(sPrivateSession, "download-started", G_CALLBACK(onDownloadStarted), NULL);
+    }
+    sPrivateViews++;
+    return sPrivateSession;
+}
+
+static void releasePrivateSession(void)
+{
+    if (--sPrivateViews == 0) {
+        g_object_unref(sPrivateSession);
+        sPrivateSession = NULL;
+    }
+}
+
 @implementation WebView
 
 + (void)setPreventsCrossSiteTracking:(BOOL)flag
 {
     sPreventsCrossSiteTracking = flag;
     webkit_network_session_set_itp_enabled(webkit_network_session_get_default(), flag ? TRUE : FALSE);
+    if (sPrivateSession)
+        webkit_network_session_set_itp_enabled(sPrivateSession, flag ? TRUE : FALSE);
 }
 
 + (BOOL)preventsCrossSiteTracking
@@ -818,6 +849,22 @@ static void watchDownloads(void)
         return nil;
     [self _setUpWebView];
     return self;
+}
+
+- (id)initWithFrame:(NSRect)frameRect usesPrivateBrowsing:(BOOL)usesPrivateBrowsing
+{
+    self = [super initWithFrame:frameRect];
+    if (!self)
+        return nil;
+    sCreatingPrivate = usesPrivateBrowsing;
+    [self _setUpWebView];
+    sCreatingPrivate = NO;
+    return self;
+}
+
+- (BOOL)usesPrivateBrowsing
+{
+    return IMPL && IMPL->isPrivate;
 }
 
 /* Gorm and Interface Builder archives instantiate the view this way. */
@@ -870,9 +917,19 @@ static void watchDownloads(void)
         break;
     }
     WebKitWebsitePolicies *policies = webkit_website_policies_new_with_policies("autoplay", autoplay, NULL);
+    /* A related view gets the opener's session from WebKit. */
+    IMPL->isPrivate = related ? webkit_web_view_get_network_session(related) == sPrivateSession
+                              : sCreatingPrivate;
+    if (IMPL->isPrivate)
+        retainPrivateSession();
     if (related)
         IMPL->webView = WEBKIT_WEB_VIEW(g_object_new(WEBKIT_TYPE_WEB_VIEW,
                                                     "related-view", related,
+                                                    "website-policies", policies, NULL));
+    else if (IMPL->isPrivate)
+        IMPL->webView = WEBKIT_WEB_VIEW(g_object_new(WEBKIT_TYPE_WEB_VIEW,
+                                                    "display", IMPL->display,
+                                                    "network-session", sPrivateSession,
                                                     "website-policies", policies, NULL));
     else
         IMPL->webView = WEBKIT_WEB_VIEW(g_object_new(WEBKIT_TYPE_WEB_VIEW,
@@ -991,6 +1048,8 @@ static void watchDownloads(void)
         [IMPL->userContent release];
         if (IMPL->webView)
             g_object_unref(IMPL->webView);
+        if (IMPL->isPrivate)
+            releasePrivateSession();
         if (IMPL->display)
             g_object_unref(IMPL->display);
         free(_impl);

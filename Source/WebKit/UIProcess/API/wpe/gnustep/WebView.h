@@ -219,6 +219,13 @@ extern NSString *const WebActionIsRedirectKey;
 + (void)setPreventsCrossSiteTracking:(BOOL)flag;
 + (BOOL)preventsCrossSiteTracking;
 
+/* A view whose pages leave nothing behind: cookies, storage and cache live
+ * in memory only, shared by all private views of the application and gone
+ * when the last of them goes. A view a private page opens (window.open) is
+ * private too. */
+- (id)initWithFrame:(NSRect)frame usesPrivateBrowsing:(BOOL)usesPrivateBrowsing;
+- (BOOL)usesPrivateBrowsing;
+
 /* The main frame. WPE exposes no per-frame objects, so this is the only frame;
  * it is what frame-load delegates are passed. */
 - (WebFrame *)mainFrame;
