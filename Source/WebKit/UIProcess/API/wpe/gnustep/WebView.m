@@ -22,6 +22,7 @@ typedef struct GSWebViewImpl {
     WebKitWebView   *webView;
     BOOL             relatedPending;      /* made for window.open(), not yet handed to WebKit */
     BOOL             isPrivate;           /* uses sPrivateSession */
+    NSInteger        optionChosen;        /* in the open <select> list; -1 for none */
     WPEView         *wpeView;
     NSBitmapImageRep *rep;      /* current frame, RGBA premultiplied */
     WebView         *owner;     /* unretained back-pointer */
@@ -211,6 +212,8 @@ static BOOL sPreventsCrossSiteTracking;
 - (BOOL)_decidePermissions:(WebPermissions)permissions request:(WebKitPermissionRequest *)request;
 - (void)_askPermission:(NSArray *)question;
 - (BOOL)_scriptDialog:(WebKitScriptDialog *)dialog;
+- (void)_showOptionMenu:(NSArray *)question;
+- (void)_optionChosen:(id)sender;
 - (BOOL)_fileChooser:(WebKitFileChooserRequest *)request;
 - (BOOL)_authenticate:(WebKitAuthenticationRequest *)request;
 - (BOOL)_failedWithCertificate:(GTlsCertificate *)certificate errors:(GTlsCertificateFlags)errors
@@ -412,6 +415,31 @@ static gboolean onShowNotification(WebKitWebView *v, WebKitNotification *notific
     NSString *site = uri ? [[NSURL URLWithString:[NSString stringWithUTF8String:uri]] host] : nil;
     GSWebShowNotification(notification, site);
     return TRUE;
+}
+
+/* A <select> asks for its list. WPE leaves showing it to the embedder;
+ * without this the page's drop-down lists never opened. Shown from the run
+ * loop: the menu tracks the mouse in a loop of its own. */
+static gboolean onShowOptionMenu(WebKitWebView *v, WebKitOptionMenu *menu, WebKitRectangle *rect,
+                                 gpointer data)
+{
+    (void)v;
+    NSRect frame = NSMakeRect(rect->x, rect->y, rect->width, rect->height);
+    g_object_ref(menu);
+    [(WebView *)data performSelector:@selector(_showOptionMenu:)
+                          withObject:[NSArray arrayWithObjects:
+                                         [NSValue valueWithPointer:menu],
+                                         [NSValue valueWithRect:frame], nil]
+                          afterDelay:0];
+    return TRUE;
+}
+
+static void onOptionMenuClose(WebKitOptionMenu *menu, gpointer data)
+{
+    (void)data;
+    /* The page took the list away (it removed the <select>, say): a choice
+       made after this would go nowhere. */
+    g_object_set_data(G_OBJECT(menu), "gs-closed", GINT_TO_POINTER(1));
 }
 
 static gboolean onScriptDialog(WebKitWebView *v, WebKitScriptDialog *dialog, gpointer data)
@@ -965,6 +993,8 @@ static void releasePrivateSession(void)
                      G_CALLBACK(onPermissionRequest), self);
     g_signal_connect(IMPL->webView, "show-notification",
                      G_CALLBACK(onShowNotification), self);
+    g_signal_connect(IMPL->webView, "show-option-menu",
+                     G_CALLBACK(onShowOptionMenu), self);
     g_signal_connect(IMPL->webView, "script-dialog",
                      G_CALLBACK(onScriptDialog), self);
     g_signal_connect(IMPL->webView, "run-file-chooser",
@@ -1191,6 +1221,59 @@ static SEL selectorForDialog(WebKitScriptDialogType type)
 
 /* Kept and answered from the run loop: the delegate may run a modal panel,
  * which must not happen inside WebKit's own signal. */
+/* The list as an AppKit menu under the element, its current choice checked.
+ * Group labels are shown but cannot be chosen. Shown as a context menu: a
+ * pop-up button cell's menu tracks the event that opened it, and by the
+ * time the run loop gets here that event is gone, so it closed at once. */
+- (void)_showOptionMenu:(NSArray *)question
+{
+    WebKitOptionMenu *menu = [[question objectAtIndex:0] pointerValue];
+    NSRect frame = [[question objectAtIndex:1] rectValue];
+    NSMenu *list = [[[NSMenu alloc] initWithTitle:@""] autorelease];
+    guint n = webkit_option_menu_get_n_items(menu), i;
+    NSPoint corner;
+    NSEvent *event;
+
+    g_signal_connect(menu, "close", G_CALLBACK(onOptionMenuClose), NULL);
+    [list setAutoenablesItems:NO];
+    for (i = 0; i < n; i++) {
+        WebKitOptionMenuItem *item = webkit_option_menu_get_item(menu, i);
+        const char *label = webkit_option_menu_item_get_label(item);
+        NSString *title = [NSString stringWithUTF8String:label ? label : ""];
+        NSMenuItem *mi;
+        if (webkit_option_menu_item_is_group_child(item))
+            title = [@"    " stringByAppendingString:title];
+        mi = (NSMenuItem *)[list addItemWithTitle:title action:@selector(_optionChosen:)
+                                    keyEquivalent:@""];
+        [mi setTarget:self];
+        [mi setTag:(NSInteger)i];
+        [mi setEnabled:webkit_option_menu_item_is_enabled(item)
+                       && !webkit_option_menu_item_is_group_label(item)];
+        [mi setState:webkit_option_menu_item_is_selected(item) ? NSOnState : NSOffState];
+    }
+    /* The view is flipped: the element's bottom is its maximum y. */
+    corner = [self convertPoint:NSMakePoint(NSMinX(frame), NSMaxY(frame)) toView:nil];
+    event = [NSEvent mouseEventWithType:NSLeftMouseDown location:corner modifierFlags:0
+                              timestamp:[[NSProcessInfo processInfo] systemUptime]
+                           windowNumber:[[self window] windowNumber] context:nil
+                            eventNumber:0 clickCount:1 pressure:1.0];
+    IMPL->optionChosen = -1;
+    [NSMenu popUpContextMenu:list withEvent:event forView:self];
+    if (!g_object_get_data(G_OBJECT(menu), "gs-closed")) {
+        if (IMPL->optionChosen >= 0)
+            webkit_option_menu_activate_item(menu, (guint)IMPL->optionChosen);
+        else
+            webkit_option_menu_close(menu);
+    }
+    g_signal_handlers_disconnect_by_func(menu, onOptionMenuClose, NULL);
+    g_object_unref(menu);
+}
+
+- (void)_optionChosen:(id)sender
+{
+    IMPL->optionChosen = [sender tag];
+}
+
 - (BOOL)_scriptDialog:(WebKitScriptDialog *)dialog
 {
     SEL sel = selectorForDialog(webkit_script_dialog_get_dialog_type(dialog));
