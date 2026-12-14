@@ -54,6 +54,22 @@ enum {
 - (void)cancel;
 @end
 
+/* What a page asks to use. A page asking for the camera and the microphone
+ * at once asks for both in one request. */
+enum {
+    WebPermissionCamera        = 1 << 0,
+    WebPermissionMicrophone    = 1 << 1,
+    WebPermissionNotifications = 1 << 2
+};
+typedef NSUInteger WebPermissions;
+
+/* The answer to a permission request; one of these, once, now or later.
+ * A request never answered is denied when the listener goes. */
+@protocol WebPermissionDecisionListener <NSObject>
+- (void)allow;
+- (void)deny;
+@end
+
 /* Why the process that ran a view's page has gone. */
 typedef enum {
     WebProcessCrashed,
@@ -70,12 +86,15 @@ typedef enum {
 /* The page in this view called window.close(). Close the window or tab that
  * shows it, as Apple's WebKit leaves to the application. */
 - (void)webViewClose:(WebView *)sender;
-/* A page asks for the camera and/or microphone (getUserMedia). Return YES
- * to let it have them; without this method the answer is no. Sharing the
- * screen (getDisplayMedia) isn't asked here: the window server asks the
- * user itself, with its own prompt, before anything is captured. */
-- (BOOL)webView:(WebView *)sender shouldAllowMediaCaptureFromOrigin:(NSString *)origin
-          audio:(BOOL)audio video:(BOOL)video;
+/* A page asks for the camera and/or the microphone (getUserMedia), or to
+ * show notifications. origin is the page's, not that of a frame in it.
+ * Answer through listener, now or later (from a sheet, say); without this
+ * method the answer is no. Sent from the run loop. Sharing the screen
+ * (getDisplayMedia) isn't asked here: the window server asks the user
+ * itself, before anything is captured. Location isn't asked either: there
+ * is no location provider, so pages are told no. */
+- (void)webView:(WebView *)sender decidePermissions:(WebPermissions)permissions
+      forOrigin:(NSString *)origin decisionListener:(id<WebPermissionDecisionListener>)listener;
 /* alert(), confirm() and prompt(), and the question a page may ask before it
  * is left (onbeforeunload). The page's script waits for the answer. These
  * are sent from the run loop, never from inside WebKit, so they may run a

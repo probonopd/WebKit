@@ -5,6 +5,7 @@
 #import "GSWebPreferences.h"
 #import "GSWebCertificateInternal.h"
 #import "GSWebDownloadInternal.h"
+#import "GSWebNotification.h"
 
 #include <wpe/webkit.h>
 #include <wpe/wpe-platform.h>
@@ -161,7 +162,8 @@ static BOOL sPreventsCrossSiteTracking;
 - (void)_loadFailed:(const char *)uri message:(const char *)msg code:(NSInteger)code;
 - (void)_titleChanged;
 - (void)_locationChangedWithinPage;
-- (BOOL)_allowMediaCaptureFromURI:(const char *)uri audio:(BOOL)audio video:(BOOL)video;
+- (BOOL)_decidePermissions:(WebPermissions)permissions request:(WebKitPermissionRequest *)request;
+- (void)_askPermission:(NSArray *)question;
 - (BOOL)_scriptDialog:(WebKitScriptDialog *)dialog;
 - (BOOL)_fileChooser:(WebKitFileChooserRequest *)request;
 - (BOOL)_authenticate:(WebKitAuthenticationRequest *)request;
@@ -231,6 +233,44 @@ NSString *const WebActionIsRedirectKey = @"WebActionIsRedirectKey";
 
 @end
 
+/* Holds a permission request until the delegate answers; one never
+   answered is denied when the listener goes. */
+@interface GSWebPermissionListener : NSObject <WebPermissionDecisionListener>
+{
+    WebKitPermissionRequest *_request;
+}
+- (id)initWithRequest:(WebKitPermissionRequest *)request;
+@end
+
+@implementation GSWebPermissionListener
+
+- (id)initWithRequest:(WebKitPermissionRequest *)request
+{
+    if ((self = [super init]))
+        _request = WEBKIT_PERMISSION_REQUEST(g_object_ref(request));
+    return self;
+}
+
+- (void)dealloc
+{
+    [self deny];
+    [super dealloc];
+}
+
+- (void)_answer:(void (*)(WebKitPermissionRequest *))answer
+{
+    if (_request) {
+        answer(_request);
+        g_object_unref(_request);
+        _request = NULL;
+    }
+}
+
+- (void)allow { [self _answer:webkit_permission_request_allow]; }
+- (void)deny  { [self _answer:webkit_permission_request_deny]; }
+
+@end
+
 static NSDictionary *actionInformation(WebKitNavigationAction *action)
 {
     WebNavigationType type;
@@ -293,26 +333,37 @@ static void onLoadFailed(WebKitWebView *v, WebKitLoadEvent e, const char *uri,
 
 /* The address changed. During a load, the load's own callbacks report
  * it; otherwise the page changed it in place (pushState, a fragment). */
-/* Camera, microphone and screen requests (getUserMedia, getDisplayMedia).
- * Others (location, notifications, ...) are left to WebKit's default. */
+/* Camera, microphone, screen and notification requests. Others (location,
+ * device names, ...) are left to WebKit, which denies them. */
 static gboolean onPermissionRequest(WebKitWebView *v, WebKitPermissionRequest *request, gpointer data)
 {
-    if (!WEBKIT_IS_USER_MEDIA_PERMISSION_REQUEST(request))
-        return FALSE;
-    WebKitUserMediaPermissionRequest *media = WEBKIT_USER_MEDIA_PERMISSION_REQUEST(request);
-    if (webkit_user_media_permission_is_for_display_device(media)) {
-        /* The window server asks the user before a single frame. */
-        webkit_permission_request_allow(request);
-        return TRUE;
+    WebPermissions permissions = 0;
+    (void)v;
+    if (WEBKIT_IS_USER_MEDIA_PERMISSION_REQUEST(request)) {
+        WebKitUserMediaPermissionRequest *media = WEBKIT_USER_MEDIA_PERMISSION_REQUEST(request);
+        if (webkit_user_media_permission_is_for_display_device(media)) {
+            /* The window server asks the user before a single frame. */
+            webkit_permission_request_allow(request);
+            return TRUE;
+        }
+        if (webkit_user_media_permission_is_for_video_device(media))
+            permissions |= WebPermissionCamera;
+        if (webkit_user_media_permission_is_for_audio_device(media))
+            permissions |= WebPermissionMicrophone;
+    } else if (WEBKIT_IS_NOTIFICATION_PERMISSION_REQUEST(request)) {
+        permissions = WebPermissionNotifications;
     }
+    if (!permissions)
+        return FALSE;
+    return [(WebView *)data _decidePermissions:permissions request:request];
+}
+
+static gboolean onShowNotification(WebKitWebView *v, WebKitNotification *notification, gpointer data)
+{
+    (void)data;
     const char *uri = webkit_web_view_get_uri(v);
-    BOOL allow = [(WebView *)data _allowMediaCaptureFromURI:uri
-        audio:webkit_user_media_permission_is_for_audio_device(media)
-        video:webkit_user_media_permission_is_for_video_device(media)];
-    if (allow)
-        webkit_permission_request_allow(request);
-    else
-        webkit_permission_request_deny(request);
+    NSString *site = uri ? [[NSURL URLWithString:[NSString stringWithUTF8String:uri]] host] : nil;
+    GSWebShowNotification(notification, site);
     return TRUE;
 }
 
@@ -799,6 +850,8 @@ static void watchDownloads(void)
                      G_CALLBACK(onURIChanged), self);
     g_signal_connect(IMPL->webView, "permission-request",
                      G_CALLBACK(onPermissionRequest), self);
+    g_signal_connect(IMPL->webView, "show-notification",
+                     G_CALLBACK(onShowNotification), self);
     g_signal_connect(IMPL->webView, "script-dialog",
                      G_CALLBACK(onScriptDialog), self);
     g_signal_connect(IMPL->webView, "run-file-chooser",
@@ -947,18 +1000,35 @@ static void watchDownloads(void)
     }
 }
 
-- (BOOL)_allowMediaCaptureFromURI:(const char *)uri audio:(BOOL)audio video:(BOOL)video
+- (BOOL)_decidePermissions:(WebPermissions)permissions request:(WebKitPermissionRequest *)request
 {
-    id d = IMPL->uiDelegate;
-    if (![d respondsToSelector:@selector(webView:shouldAllowMediaCaptureFromOrigin:audio:video:)])
-        return NO;
+    if (![IMPL->uiDelegate respondsToSelector:
+            @selector(webView:decidePermissions:forOrigin:decisionListener:)])
+        return FALSE;   /* WebKit denies it */
     NSString *origin = @"";
+    const char *uri = webkit_web_view_get_uri(IMPL->webView);
     if (uri) {
         NSURL *url = [NSURL URLWithString:[NSString stringWithUTF8String:uri]];
         origin = [url host] ? [NSString stringWithFormat:@"%@://%@", [url scheme], [url host]]
                             : [NSString stringWithUTF8String:uri];
     }
-    return [d webView:self shouldAllowMediaCaptureFromOrigin:origin audio:audio video:video];
+    GSWebPermissionListener *listener =
+        [[[GSWebPermissionListener alloc] initWithRequest:request] autorelease];
+    /* The delegate may run a panel; it must not from inside WebKit. */
+    [self performSelector:@selector(_askPermission:)
+               withObject:[NSArray arrayWithObjects:[NSNumber numberWithUnsignedInteger:permissions],
+                              origin, listener, nil]
+               afterDelay:0];
+    return TRUE;
+}
+
+- (void)_askPermission:(NSArray *)question
+{
+    id d = IMPL->uiDelegate;
+    if (![d respondsToSelector:@selector(webView:decidePermissions:forOrigin:decisionListener:)])
+        return;   /* the listener denies when it goes */
+    [d webView:self decidePermissions:[[question objectAtIndex:0] unsignedIntegerValue]
+        forOrigin:[question objectAtIndex:1] decisionListener:[question objectAtIndex:2]];
 }
 
 static SEL selectorForDialog(WebKitScriptDialogType type)

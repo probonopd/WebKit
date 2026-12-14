@@ -671,6 +671,7 @@ if (ENABLE_WPE_GNUSTEP_API)
         UIProcess/API/wpe/gnustep/GSWebDataStore.m
         UIProcess/API/wpe/gnustep/GSWebDownload.m
         UIProcess/API/wpe/gnustep/GSWebFrame.m
+        UIProcess/API/wpe/gnustep/GSWebNotification.m
         UIProcess/API/wpe/gnustep/GSWebPreferences.m
         UIProcess/API/wpe/gnustep/WebView.m
     )
