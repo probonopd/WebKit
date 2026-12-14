@@ -125,6 +125,15 @@ static void setUpPersistentCookieStorage(void)
         WEBKIT_COOKIE_PERSISTENT_STORAGE_SQLITE);
 }
 
+/* What every use of the network session needs first; WebDataStore uses it
+ * too, as it may be asked before any view exists. */
+void GSWebSetUpNetworkSession(void);
+void GSWebSetUpNetworkSession(void)
+{
+    [GSWebRunLoop start];
+    setUpPersistentCookieStorage();
+}
+
 /* Shared by every view: WebKit's tracking prevention belongs to the network
  * session, which all views of the application use. */
 static BOOL sPreventsCrossSiteTracking;
@@ -578,8 +587,7 @@ static void watchDownloads(void)
 {
     NSRect frameRect = [self frame];
 
-    [GSWebRunLoop start];
-    setUpPersistentCookieStorage();
+    GSWebSetUpNetworkSession();
 
     _impl = calloc(1, sizeof(GSWebViewImpl));
     IMPL->owner = self;
