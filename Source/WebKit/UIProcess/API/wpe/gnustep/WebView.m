@@ -23,6 +23,7 @@ typedef struct GSWebViewImpl {
     BOOL             relatedPending;      /* made for window.open(), not yet handed to WebKit */
     BOOL             isPrivate;           /* uses sPrivateSession */
     NSInteger        optionChosen;        /* in the open <select> list; -1 for none */
+    WebKitColorChooserRequest *colorRequest;   /* the <input type=color> being chosen */
     WPEView         *wpeView;
     NSBitmapImageRep *rep;      /* current frame, RGBA premultiplied */
     WebView         *owner;     /* unretained back-pointer */
@@ -216,6 +217,10 @@ static BOOL sPreventsCrossSiteTracking;
 - (BOOL)_scriptDialog:(WebKitScriptDialog *)dialog;
 - (void)_showOptionMenu:(NSArray *)question;
 - (void)_optionChosen:(id)sender;
+- (void)_runColorChooser:(NSValue *)value;
+- (void)_colorChosen:(id)sender;
+- (void)_colorPanelWillClose:(NSNotification *)note;
+- (void)_endColorChooser:(BOOL)finish;
 - (BOOL)_fileChooser:(WebKitFileChooserRequest *)request;
 - (BOOL)_authenticate:(WebKitAuthenticationRequest *)request;
 - (BOOL)_failedWithCertificate:(GTlsCertificate *)certificate errors:(GTlsCertificateFlags)errors
@@ -444,6 +449,27 @@ static void onOptionMenuClose(WebKitOptionMenu *menu, gpointer data)
     /* The page took the list away (it removed the <select>, say): a choice
        made after this would go nowhere. */
     g_object_set_data(G_OBJECT(menu), "gs-closed", GINT_TO_POINTER(1));
+}
+
+/* The view the shared color panel is choosing for. */
+static WebView *sColorPanelOwner;
+
+/* An <input type=color> asks for a color: the color panel answers. */
+static gboolean onRunColorChooser(WebKitWebView *v, WebKitColorChooserRequest *request, gpointer data)
+{
+    (void)v;
+    g_object_ref(request);
+    [(WebView *)data performSelector:@selector(_runColorChooser:)
+                          withObject:[NSValue valueWithPointer:request]
+                          afterDelay:0];
+    return TRUE;
+}
+
+static void onColorChooserFinished(WebKitColorChooserRequest *request, gpointer data)
+{
+    (void)request;
+    /* The page is done with it (the input went away, say). */
+    [(WebView *)data _endColorChooser:NO];
 }
 
 static gboolean onScriptDialog(WebKitWebView *v, WebKitScriptDialog *dialog, gpointer data)
@@ -999,6 +1025,8 @@ static void releasePrivateSession(void)
                      G_CALLBACK(onShowNotification), self);
     g_signal_connect(IMPL->webView, "show-option-menu",
                      G_CALLBACK(onShowOptionMenu), self);
+    g_signal_connect(IMPL->webView, "run-color-chooser",
+                     G_CALLBACK(onRunColorChooser), self);
     g_signal_connect(IMPL->webView, "script-dialog",
                      G_CALLBACK(onScriptDialog), self);
     g_signal_connect(IMPL->webView, "run-file-chooser",
@@ -1059,6 +1087,7 @@ static void releasePrivateSession(void)
 - (void)dealloc
 {
     if (_impl) {
+        [self _endColorChooser:YES];
         if (IMPL->webView) {
             g_signal_handlers_disconnect_by_data(IMPL->webView, self);
             g_object_set_data(G_OBJECT(IMPL->webView), "gs-webview", NULL);
@@ -1306,6 +1335,77 @@ static SEL selectorForDialog(WebKitScriptDialogType type)
 - (void)_optionChosen:(id)sender
 {
     IMPL->optionChosen = [sender tag];
+}
+
+/* The shared color panel shows the input's color and hands every change to
+ * the page as it is made, as other browsers do; closing the panel ends the
+ * choice. One input at a time: a new one ends the last. */
+- (void)_runColorChooser:(NSValue *)value
+{
+    WebKitColorChooserRequest *request = [value pointerValue];
+    NSColorPanel *panel = [NSColorPanel sharedColorPanel];
+    WebKitColor c;
+
+    [self _endColorChooser:YES];
+    IMPL->colorRequest = request;   /* the reference taken for the run loop */
+    g_signal_connect(request, "finished", G_CALLBACK(onColorChooserFinished), self);
+    webkit_color_chooser_request_get_color(request, &c);
+    [panel setShowsAlpha:webkit_color_chooser_request_get_supports_alpha(request)];
+    [panel setColor:[NSColor colorWithCalibratedRed:c.red green:c.green blue:c.blue alpha:c.alpha]];
+    sColorPanelOwner = self;
+    [panel setTarget:self];
+    [panel setAction:@selector(_colorChosen:)];
+    [panel setContinuous:YES];
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(_colorPanelWillClose:)
+                                                 name:NSWindowWillCloseNotification
+                                               object:panel];
+    [panel orderFront:nil];
+}
+
+- (void)_colorChosen:(id)sender
+{
+    NSColor *color = [[sender color] colorUsingColorSpaceName:NSCalibratedRGBColorSpace];
+    WebKitColor c;
+
+    if (!IMPL->colorRequest || !color)
+        return;
+    c.red = [color redComponent];
+    c.green = [color greenComponent];
+    c.blue = [color blueComponent];
+    c.alpha = [color alphaComponent];
+    webkit_color_chooser_request_set_color(IMPL->colorRequest, &c);
+}
+
+- (void)_colorPanelWillClose:(NSNotification *)note
+{
+    (void)note;
+    [self _endColorChooser:YES];
+}
+
+/* finish: tell the page the choice is made; not when the page ended it. */
+- (void)_endColorChooser:(BOOL)finish
+{
+    NSColorPanel *panel;
+    WebKitColorChooserRequest *request = IMPL ? IMPL->colorRequest : NULL;
+
+    if (!request)
+        return;
+    IMPL->colorRequest = NULL;
+    panel = [NSColorPanel sharedColorPanel];
+    [[NSNotificationCenter defaultCenter] removeObserver:self
+                                                    name:NSWindowWillCloseNotification
+                                                  object:panel];
+    if (sColorPanelOwner == self) {
+        sColorPanelOwner = nil;
+        [panel setTarget:nil];
+    }
+    g_signal_handlers_disconnect_by_func(request, onColorChooserFinished, self);
+    if (finish)
+        webkit_color_chooser_request_finish(request);
+    else
+        [panel orderOut:nil];
+    g_object_unref(request);
 }
 
 - (BOOL)_scriptDialog:(WebKitScriptDialog *)dialog
