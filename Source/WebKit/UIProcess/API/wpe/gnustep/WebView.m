@@ -29,6 +29,7 @@ typedef struct GSWebViewImpl {
     NSString        *groupName;
     id               uiDelegate;          /* unretained, per AppKit convention */
     id               downloadDelegate;    /* unretained, per AppKit convention */
+    id               policyDelegate;      /* unretained, per AppKit convention */
     NSMutableArray  *downloads;           /* the ones still running */
     WPEClipboard    *clipboard;           /* owned by the display */
     gint64           lastWPEClipboardCount;
@@ -158,6 +159,8 @@ static BOOL sPreventsCrossSiteTracking;
 - (BOOL)_failedWithCertificate:(GTlsCertificate *)certificate errors:(GTlsCertificateFlags)errors
                         forURI:(const char *)uri;
 - (void)_noteInsecureContent;
+- (BOOL)_decideNavigation:(WebKitPolicyDecision *)decision;
+- (void)_askPolicyDelegate:(NSArray *)question;
 - (void)_webProcessTerminated:(NSNumber *)reason;
 - (void)_responsivenessChanged:(NSNumber *)responsive;
 - (void)_progressChanged;
@@ -167,6 +170,88 @@ static BOOL sPreventsCrossSiteTracking;
 - (void)_downloadFinished:(WebDownload *)download;
 - (void)_download:(WebDownload *)download failedWithError:(NSError *)error;
 @end
+
+NSString *const WebActionNavigationTypeKey = @"WebActionNavigationTypeKey";
+NSString *const WebActionModifierFlagsKey = @"WebActionModifierFlagsKey";
+NSString *const WebActionButtonNumberKey = @"WebActionButtonNumberKey";
+NSString *const WebActionOriginalURLKey = @"WebActionOriginalURLKey";
+NSString *const WebActionIsUserGestureKey = @"WebActionIsUserGestureKey";
+NSString *const WebActionIsRedirectKey = @"WebActionIsRedirectKey";
+
+/* Holds WebKit's decision until the delegate answers; one that is never
+   answered goes ahead when the listener goes. */
+@interface GSWebPolicyListener : NSObject <WebPolicyDecisionListener>
+{
+    WebKitPolicyDecision *_decision;
+}
+- (id)initWithDecision:(WebKitPolicyDecision *)decision;
+@end
+
+@implementation GSWebPolicyListener
+
+- (id)initWithDecision:(WebKitPolicyDecision *)decision
+{
+    if ((self = [super init])) {
+        _decision = WEBKIT_POLICY_DECISION(g_object_ref(decision));
+    }
+    return self;
+}
+
+- (void)dealloc
+{
+    if (_decision) {
+        webkit_policy_decision_use(_decision);
+        g_object_unref(_decision);
+    }
+    [super dealloc];
+}
+
+- (void)_answer:(void (*)(WebKitPolicyDecision *))answer
+{
+    if (_decision) {
+        answer(_decision);
+        g_object_unref(_decision);
+        _decision = NULL;
+    }
+}
+
+- (void)use      { [self _answer:webkit_policy_decision_use]; }
+- (void)ignore   { [self _answer:webkit_policy_decision_ignore]; }
+- (void)download { [self _answer:webkit_policy_decision_download]; }
+
+@end
+
+static NSDictionary *actionInformation(WebKitNavigationAction *action)
+{
+    WebNavigationType type;
+    guint m = webkit_navigation_action_get_modifiers(action);
+    NSUInteger flags = 0;
+    const char *uri = webkit_uri_request_get_uri(webkit_navigation_action_get_request(action));
+
+    switch (webkit_navigation_action_get_navigation_type(action)) {
+    case WEBKIT_NAVIGATION_TYPE_LINK_CLICKED:     type = WebNavigationTypeLinkClicked; break;
+    case WEBKIT_NAVIGATION_TYPE_FORM_SUBMITTED:   type = WebNavigationTypeFormSubmitted; break;
+    case WEBKIT_NAVIGATION_TYPE_BACK_FORWARD:     type = WebNavigationTypeBackForward; break;
+    case WEBKIT_NAVIGATION_TYPE_RELOAD:           type = WebNavigationTypeReload; break;
+    case WEBKIT_NAVIGATION_TYPE_FORM_RESUBMITTED: type = WebNavigationTypeFormResubmitted; break;
+    default:                                      type = WebNavigationTypeOther; break;
+    }
+    if (m & WPE_MODIFIER_KEYBOARD_CONTROL) flags |= NSControlKeyMask;
+    if (m & WPE_MODIFIER_KEYBOARD_SHIFT)   flags |= NSShiftKeyMask;
+    if (m & WPE_MODIFIER_KEYBOARD_ALT)     flags |= NSAlternateKeyMask;
+    if (m & WPE_MODIFIER_KEYBOARD_META)    flags |= NSCommandKeyMask;
+    return [NSDictionary dictionaryWithObjectsAndKeys:
+        [NSNumber numberWithInt:type], WebActionNavigationTypeKey,
+        [NSNumber numberWithUnsignedInteger:flags], WebActionModifierFlagsKey,
+        [NSNumber numberWithUnsignedInt:webkit_navigation_action_get_mouse_button(action)],
+            WebActionButtonNumberKey,
+        [NSURL URLWithString:[NSString stringWithUTF8String:uri ?: ""]], WebActionOriginalURLKey,
+        [NSNumber numberWithBool:webkit_navigation_action_is_user_gesture(action)],
+            WebActionIsUserGestureKey,
+        [NSNumber numberWithBool:webkit_navigation_action_is_redirect(action)],
+            WebActionIsRedirectKey,
+        nil];
+}
 
 /* ---- GObject callbacks ------------------------------------------------- */
 
@@ -401,7 +486,9 @@ static void onProgressChanged(GObject *o, GParamSpec *p, gpointer data)
 static gboolean onDecidePolicy(WebKitWebView *v, WebKitPolicyDecision *decision,
                                WebKitPolicyDecisionType type, gpointer data)
 {
-    (void)v; (void)data;
+    (void)v;
+    if (type == WEBKIT_POLICY_DECISION_TYPE_NAVIGATION_ACTION)
+        return [(WebView *)data _decideNavigation:decision];
     if (type != WEBKIT_POLICY_DECISION_TYPE_RESPONSE)
         return FALSE;
     WebKitResponsePolicyDecision *response = WEBKIT_RESPONSE_POLICY_DECISION(decision);
@@ -940,6 +1027,48 @@ static SEL selectorForDialog(WebKitScriptDialogType type)
 - (BOOL)hasInsecureContent
 {
     return IMPL->insecureContent;
+}
+
+- (BOOL)_decideNavigation:(WebKitPolicyDecision *)decision
+{
+    WebKitNavigationAction *action;
+    GSWebPolicyListener *listener;
+    NSURLRequest *request;
+    const char *uri;
+
+    if (![IMPL->policyDelegate respondsToSelector:
+            @selector(webView:decidePolicyForNavigationAction:request:frame:decisionListener:)])
+        return FALSE;
+    action = webkit_navigation_policy_decision_get_navigation_action(
+        WEBKIT_NAVIGATION_POLICY_DECISION(decision));
+    /* The delegate is asked about the page, as its protocol says; frames
+       inside it go their way. */
+    WebKitFrameInfo *target = webkit_navigation_action_get_target_frame_info(action);
+    if (target && !webkit_frame_info_is_main_frame(target))
+        return FALSE;
+    uri = webkit_uri_request_get_uri(webkit_navigation_action_get_request(action));
+    request = [NSURLRequest requestWithURL:
+        [NSURL URLWithString:[NSString stringWithUTF8String:uri ?: ""]]];
+    listener = [[[GSWebPolicyListener alloc] initWithDecision:decision] autorelease];
+    /* From the run loop: the delegate may load a page in place of this
+       one, which WebKit does not take from inside its own signal. */
+    [self performSelector:@selector(_askPolicyDelegate:)
+               withObject:[NSArray arrayWithObjects:actionInformation(action), request, listener, nil]
+               afterDelay:0];
+    return TRUE;
+}
+
+- (void)_askPolicyDelegate:(NSArray *)question
+{
+    id d = IMPL->policyDelegate;
+    id listener = [question objectAtIndex:2];
+
+    if ([d respondsToSelector:@selector(webView:decidePolicyForNavigationAction:request:frame:decisionListener:)]) {
+        [d webView:self decidePolicyForNavigationAction:[question objectAtIndex:0]
+            request:[question objectAtIndex:1] frame:[self mainFrame] decisionListener:listener];
+    } else {
+        [listener use];
+    }
 }
 
 - (BOOL)isWebProcessResponsive
@@ -1743,6 +1872,8 @@ static void onJSFinished(GObject *src, GAsyncResult *res, gpointer data)
 - (id)frameLoadDelegate                   { return IMPL->frameLoadDelegate; }
 - (void)setUIDelegate:(id)delegate        { IMPL->uiDelegate = delegate; }
 - (id)uiDelegate                          { return IMPL->uiDelegate; }
+- (void)setPolicyDelegate:(id)delegate    { IMPL->policyDelegate = delegate; }
+- (id)policyDelegate                      { return IMPL->policyDelegate; }
 - (void)setDownloadDelegate:(id)delegate  { IMPL->downloadDelegate = delegate; }
 - (id)downloadDelegate                    { return IMPL->downloadDelegate; }
 

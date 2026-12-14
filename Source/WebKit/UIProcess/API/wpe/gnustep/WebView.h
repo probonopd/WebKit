@@ -117,6 +117,45 @@ typedef enum {
  * itself (an attachment, a disk image, an archive) is downloaded instead.
  * Without a delegate it goes into the user's Downloads folder, under the name
  * the server suggests, numbered if that name is taken. */
+/* How a page is about to be left for another, for the policy delegate. */
+typedef enum {
+    WebNavigationTypeLinkClicked,
+    WebNavigationTypeFormSubmitted,
+    WebNavigationTypeBackForward,
+    WebNavigationTypeReload,
+    WebNavigationTypeFormResubmitted,
+    WebNavigationTypeOther
+} WebNavigationType;
+
+/* Keys of the action information the policy delegate gets. */
+extern NSString *const WebActionNavigationTypeKey;   /* NSNumber, WebNavigationType */
+extern NSString *const WebActionModifierFlagsKey;    /* NSNumber, NSEvent modifier flags */
+extern NSString *const WebActionButtonNumberKey;     /* NSNumber, 0 for none or the left */
+extern NSString *const WebActionOriginalURLKey;      /* NSURL */
+/* NSNumber, YES when the user caused it (a click, a key) rather than a
+ * script or a redirect on its own. Not in Apple's WebKit. */
+extern NSString *const WebActionIsUserGestureKey;
+/* NSNumber, YES for a server's redirect. Not in Apple's WebKit. */
+extern NSString *const WebActionIsRedirectKey;
+
+/* The answer to a policy question; one of these, once, now or later. */
+@protocol WebPolicyDecisionListener <NSObject>
+- (void)use;
+- (void)ignore;
+- (void)download;
+@end
+
+/* Asked before the main frame goes to another page. Without it, or
+ * without this method, every navigation goes ahead. Sent from the run
+ * loop, so the delegate may load another page in the view in place of the
+ * one asked about. */
+@protocol WebPolicyDelegate <NSObject>
+@optional
+- (void)webView:(WebView *)webView decidePolicyForNavigationAction:(NSDictionary *)actionInformation
+        request:(NSURLRequest *)request frame:(WebFrame *)frame
+        decisionListener:(id<WebPolicyDecisionListener>)listener;
+@end
+
 @protocol WebDownloadDelegate <NSObject>
 @optional
 /* Where to save it; nil for the Downloads folder. */
@@ -224,6 +263,8 @@ typedef enum {
 - (void)setUIDelegate:(id)delegate;          /* WebUIDelegate */
 - (id)uiDelegate;
 - (void)setDownloadDelegate:(id)delegate;    /* WebDownloadDelegate */
+- (void)setPolicyDelegate:(id)delegate;      /* WebPolicyDelegate */
+- (id)policyDelegate;
 - (id)downloadDelegate;
 
 @end
