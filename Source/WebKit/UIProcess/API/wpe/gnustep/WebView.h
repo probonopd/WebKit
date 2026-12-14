@@ -30,6 +30,9 @@ enum {
 - (void)webView:(WebView *)sender didFinishLoadForFrame:(id)frame;
 - (void)webView:(WebView *)sender didFailLoadWithError:(NSError *)error forFrame:(id)frame;
 - (void)webView:(WebView *)sender didReceiveTitle:(NSString *)title forFrame:(id)frame;
+/* The site's icon for the page (its favicon), as soon as WebKit has it:
+ * for a site visited before often before the page has loaded. */
+- (void)webView:(WebView *)sender didReceiveIcon:(NSImage *)image forFrame:(id)frame;
 - (void)webView:(WebView *)sender didChangeProgress:(double)progress;
 /* The page changed its address without loading a new one: a fragment link,
  * or history.pushState/replaceState, as single-page sites such as GitHub
@@ -185,6 +188,8 @@ extern NSString *const WebActionIsRedirectKey;
 /* Navigation */
 - (void)setMainFrameURL:(NSString *)urlString;
 - (NSString *)mainFrameURL;
+/* The page's icon, nil until the site has given one. */
+- (NSImage *)mainFrameIcon;
 - (NSString *)mainFrameTitle;
 - (void)loadHTMLString:(NSString *)html baseURL:(NSString *)baseURL;
 - (void)reload:(id)sender;

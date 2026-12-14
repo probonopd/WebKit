@@ -36,6 +36,7 @@ typedef struct GSWebViewImpl {
     NSInteger        lastPasteboardCount;
     NSTimer         *clipboardTimer;      /* keeps the two clipboards in step */
     BOOL             insecureContent;     /* since the last load started */
+    NSImage         *icon;                /* the page's favicon */
 } GSWebViewImpl;
 
 #define IMPL ((GSWebViewImpl *)_impl)
@@ -131,8 +132,16 @@ static void setUpPersistentCookieStorage(void)
 void GSWebSetUpNetworkSession(void);
 void GSWebSetUpNetworkSession(void)
 {
+    static BOOL done;
+
     [GSWebRunLoop start];
     setUpPersistentCookieStorage();
+    /* Kept with the cookies; off in WebKit until asked for. */
+    if (!done) {
+        done = YES;
+        webkit_website_data_manager_set_favicons_enabled(
+            webkit_network_session_get_website_data_manager(webkit_network_session_get_default()), TRUE);
+    }
 }
 
 /* Shared by every view: WebKit's tracking prevention belongs to the network
@@ -159,6 +168,7 @@ static BOOL sPreventsCrossSiteTracking;
 - (BOOL)_failedWithCertificate:(GTlsCertificate *)certificate errors:(GTlsCertificateFlags)errors
                         forURI:(const char *)uri;
 - (void)_noteInsecureContent;
+- (void)_iconsChanged:(WebKitImageList *)icons;
 - (BOOL)_decideNavigation:(WebKitPolicyDecision *)decision;
 - (void)_askPolicyDelegate:(NSArray *)question;
 - (void)_webProcessTerminated:(NSNumber *)reason;
@@ -330,6 +340,52 @@ static void onInsecureContent(WebKitWebView *v, WebKitInsecureContentEvent event
     (void)v;
     (void)event;
     [(WebView *)data _noteInsecureContent];
+}
+
+/* WebKit has the page's icons, from its database for a site visited
+   before or from the page itself. */
+static void onPageIcons(GObject *o, GParamSpec *p, gpointer data)
+{
+    (void)p;
+    [(WebView *)data _iconsChanged:webkit_web_view_get_page_icons(WEBKIT_WEB_VIEW(o))];
+}
+
+/* WebKit's images hold 32-bit pixels, alpha premultiplied, blue first in
+   memory; AppKit's bitmaps red first. */
+static NSImage *imageFromWebKitImage(WebKitImage *image)
+{
+    int w = webkit_image_get_width(image), h = webkit_image_get_height(image);
+    guint stride = webkit_image_get_stride(image);
+    GBytes *bytes = webkit_image_as_bytes(image);
+    gsize length = 0;
+    const unsigned char *src = g_bytes_get_data(bytes, &length);
+    NSBitmapImageRep *rep;
+    unsigned char *dst;
+    NSImage *result;
+
+    if (w <= 0 || h <= 0 || length < (gsize)stride * h) {
+        g_bytes_unref(bytes);
+        return nil;
+    }
+    rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:w pixelsHigh:h
+        bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO
+        colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:w * 4 bitsPerPixel:32];
+    dst = [rep bitmapData];
+    for (int y = 0; y < h; y++) {
+        const unsigned char *s = src + (gsize)y * stride;
+        unsigned char *d = dst + (gsize)y * w * 4;
+        for (int x = 0; x < w; x++, s += 4, d += 4) {
+            d[0] = s[2];
+            d[1] = s[1];
+            d[2] = s[0];
+            d[3] = s[3];
+        }
+    }
+    g_bytes_unref(bytes);
+    result = [[[NSImage alloc] initWithSize:NSMakeSize(w, h)] autorelease];
+    [result addRepresentation:rep];
+    [rep release];
+    return result;
 }
 
 /* Told from the run loop, not from inside WebKit's signal, so the
@@ -761,6 +817,8 @@ static void watchDownloads(void)
                      G_CALLBACK(onReadyToShow), self);
     g_signal_connect(IMPL->webView, "close",
                      G_CALLBACK(onClose), self);
+    g_signal_connect(IMPL->webView, "notify::page-icons",
+                     G_CALLBACK(onPageIcons), self);
     g_signal_connect(IMPL->webView, "web-process-terminated",
                      G_CALLBACK(onWebProcessTerminated), self);
     g_signal_connect(IMPL->webView, "notify::is-web-process-responsive",
@@ -807,6 +865,7 @@ static void watchDownloads(void)
         [IMPL->downloads release];
         if (IMPL->wpeView)
             g_signal_handlers_disconnect_by_data(IMPL->wpeView, self);
+        [IMPL->icon release];
         [[NSNotificationCenter defaultCenter] removeObserver:self];
         [IMPL->rep release];
         [IMPL->mainFrame release];
@@ -859,6 +918,8 @@ static void watchDownloads(void)
             [d webView:self didStartProvisionalLoadForFrame:[self mainFrame]];
         break;
     case WEBKIT_LOAD_COMMITTED:
+        [IMPL->icon release];
+        IMPL->icon = nil;
         if ([d respondsToSelector:@selector(webView:didCommitLoadForFrame:)])
             [d webView:self didCommitLoadForFrame:[self mainFrame]];
         break;
@@ -1069,6 +1130,35 @@ static SEL selectorForDialog(WebKitScriptDialogType type)
     } else {
         [listener use];
     }
+}
+
+- (NSImage *)mainFrameIcon
+{
+    return IMPL ? IMPL->icon : nil;
+}
+
+/* Of the sizes a site offers, the smallest that is still sharp at 32
+   pixels, the size the largest uses of it need. */
+- (void)_iconsChanged:(WebKitImageList *)icons
+{
+    WebKitImage *best = NULL;
+    id d;
+
+    if (!IMPL || !icons)
+        return;
+    for (gsize i = 0; i < webkit_image_list_get_length(icons); i++) {
+        WebKitImage *image = webkit_image_list_get(icons, i);
+        int w = webkit_image_get_width(image), bw = best ? webkit_image_get_width(best) : 0;
+        if (!best || (bw < 32 && w > bw) || (w >= 32 && w < bw))
+            best = image;
+    }
+    if (!best)
+        return;
+    [IMPL->icon release];
+    IMPL->icon = [imageFromWebKitImage(best) retain];
+    d = IMPL->frameLoadDelegate;
+    if (IMPL->icon && [d respondsToSelector:@selector(webView:didReceiveIcon:forFrame:)])
+        [d webView:self didReceiveIcon:IMPL->icon forFrame:[self mainFrame]];
 }
 
 - (BOOL)isWebProcessResponsive
