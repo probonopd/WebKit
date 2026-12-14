@@ -673,6 +673,7 @@ if (ENABLE_WPE_GNUSTEP_API)
         UIProcess/API/wpe/gnustep/GSWebFrame.m
         UIProcess/API/wpe/gnustep/GSWebNotification.m
         UIProcess/API/wpe/gnustep/GSWebPreferences.m
+        UIProcess/API/wpe/gnustep/GSWebUserContent.m
         UIProcess/API/wpe/gnustep/WebView.m
     )
 
@@ -771,6 +772,11 @@ if (ENABLE_WPE_GNUSTEP_API)
     install(FILES ${WPE_GNUSTEP_API_DIR}/GSWebBackForwardList.h
         DESTINATION "${WPE_GNUSTEP_FRAMEWORK_VERSION_DIR}/Headers"
         RENAME WebBackForwardList.h
+        COMPONENT "Development"
+    )
+    install(FILES ${WPE_GNUSTEP_API_DIR}/GSWebUserContent.h
+        DESTINATION "${WPE_GNUSTEP_FRAMEWORK_VERSION_DIR}/Headers"
+        RENAME WebUserContent.h
         COMPONENT "Development"
     )
     install(CODE "

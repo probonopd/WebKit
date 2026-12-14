@@ -33,6 +33,7 @@
 #import <WebKit/WebFrame.h>
 #import <WebKit/WebPreferences.h>
 #import <WebKit/WebDataStore.h>
+#import <WebKit/WebUserContent.h>
 #import <WebKit/WebView.h>
 
 #endif /* WebKitGNUstep_h */

@@ -9,6 +9,7 @@
 @class WebBackForwardList;
 @class WebDownload;
 @class WebCertificate;
+@class WebUserContentController;
 
 extern NSString * const WebViewProgressStartedNotification;
 extern NSString * const WebViewProgressFinishedNotification;
@@ -55,11 +56,19 @@ enum {
 @end
 
 /* What a page asks to use. A page asking for the camera and the microphone
- * at once asks for both in one request. */
+ * at once asks for both in one request. WebKit has no Web MIDI: WebView
+ * never asks for the MIDI ones itself. They are here for an application
+ * that gives pages Web MIDI (through its userContentController), so that
+ * it asks its users through the same delegate method as WebView does.
+ * MIDISysEx is the right to send and receive system exclusive messages,
+ * which can change the settings and firmware of a device, as well as
+ * MIDI; it is asked together with MIDI. */
 enum {
     WebPermissionCamera        = 1 << 0,
     WebPermissionMicrophone    = 1 << 1,
-    WebPermissionNotifications = 1 << 2
+    WebPermissionNotifications = 1 << 2,
+    WebPermissionMIDI          = 1 << 3,
+    WebPermissionMIDISysEx     = 1 << 4
 };
 typedef NSUInteger WebPermissions;
 
@@ -262,6 +271,9 @@ extern NSString *const WebActionIsRedirectKey;
 /* JavaScript */
 - (void)evaluateJavaScript:(NSString *)script
          completionHandler:(void (^)(NSString *result, NSError *error))handler;
+/* Scripts the view runs in every page, and the handlers they send messages
+ * to (WebUserContent.h). */
+- (WebUserContentController *)userContentController;
 
 /* Current rendered frame, or nil if nothing has been painted yet.
  * Useful for snapshots and for tests. */

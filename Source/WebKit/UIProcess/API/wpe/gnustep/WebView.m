@@ -6,6 +6,7 @@
 #import "GSWebCertificateInternal.h"
 #import "GSWebDownloadInternal.h"
 #import "GSWebNotification.h"
+#import "GSWebUserContentInternal.h"
 
 #include <wpe/webkit.h>
 #include <wpe/wpe-platform.h>
@@ -38,6 +39,7 @@ typedef struct GSWebViewImpl {
     NSTimer         *clipboardTimer;      /* keeps the two clipboards in step */
     BOOL             insecureContent;     /* since the last load started */
     NSImage         *icon;                /* the page's favicon */
+    WebUserContentController *userContent;
 } GSWebViewImpl;
 
 #define IMPL ((GSWebViewImpl *)_impl)
@@ -835,6 +837,8 @@ static void watchDownloads(void)
                                                     "website-policies", policies, NULL));
     g_object_unref(policies);
     IMPL->relatedPending = related != NULL;
+    IMPL->userContent = [[WebUserContentController alloc]
+        _initWithManager:webkit_web_view_get_user_content_manager(IMPL->webView) webView:self];
     IMPL->wpeView = webkit_web_view_get_wpe_view(IMPL->webView);
     if (!IMPL->wpeView) {
         NSLog(@"WebView: failed to obtain WPEView");
@@ -939,6 +943,8 @@ static void watchDownloads(void)
         [IMPL->groupName release];
         [IMPL->clipboardTimer invalidate];
         [IMPL->clipboardTimer release];
+        [IMPL->userContent _webViewWillGo];
+        [IMPL->userContent release];
         if (IMPL->webView)
             g_object_unref(IMPL->webView);
         if (IMPL->display)
@@ -1742,6 +1748,11 @@ static void onJSFinished(GObject *src, GAsyncResult *res, gpointer data)
     ctx->handler = handler ? Block_copy(handler) : NULL;
     webkit_web_view_evaluate_javascript(IMPL->webView,
         [script UTF8String], -1, NULL, NULL, NULL, onJSFinished, ctx);
+}
+
+- (WebUserContentController *)userContentController
+{
+    return IMPL ? IMPL->userContent : nil;
 }
 
 - (NSBitmapImageRep *)currentFrameImageRep
