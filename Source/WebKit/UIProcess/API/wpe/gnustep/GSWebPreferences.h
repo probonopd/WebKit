@@ -9,6 +9,13 @@
 /* Posted when any preferences object changes. The object is the WebPreferences. */
 extern NSString * const WebPreferencesChangedNotification;
 
+/* When a page's media may start playing without the user asking. */
+typedef enum {
+    WebAutoplayAllowed,
+    WebAutoplayAllowedWithoutSound,
+    WebAutoplayDenied
+} WebAutoplayPolicy;
+
 @interface WebPreferences : NSObject
 {
     NSString *_identifier;
@@ -47,5 +54,15 @@ extern NSString * const WebPreferencesChangedNotification;
 
 - (void)setLoadsImagesAutomatically:(BOOL)flag;
 - (BOOL)loadsImagesAutomatically;
+
+/* Whether following a link may send the pings it names (<a ping>), which
+ * only tell a site where its visitors go. On by default, as in WebKit. */
+- (void)setHyperlinkAuditingEnabled:(BOOL)flag;
+- (BOOL)isHyperlinkAuditingEnabled;
+
+/* WebAutoplayAllowed by default, as in WebKit. A view keeps the policy it
+ * was created with: WebKit fixes it when the page's process starts. */
+- (void)setAutoplayPolicy:(WebAutoplayPolicy)policy;
+- (WebAutoplayPolicy)autoplayPolicy;
 
 @end

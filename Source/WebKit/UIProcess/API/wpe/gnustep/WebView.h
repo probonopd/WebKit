@@ -133,6 +133,12 @@ typedef enum {
     void *_impl;   /* opaque: GSWebViewImpl* */
 }
 
+/* Prevent cross-site tracking for every view of the application: cookies
+ * and storage of third parties are not shared across sites, and those of
+ * sites classified as trackers expire. Off by default, as in WebKit. */
++ (void)setPreventsCrossSiteTracking:(BOOL)flag;
++ (BOOL)preventsCrossSiteTracking;
+
 /* The main frame. WPE exposes no per-frame objects, so this is the only frame;
  * it is what frame-load delegates are passed. */
 - (WebFrame *)mainFrame;

@@ -125,6 +125,10 @@ static void setUpPersistentCookieStorage(void)
         WEBKIT_COOKIE_PERSISTENT_STORAGE_SQLITE);
 }
 
+/* Shared by every view: WebKit's tracking prevention belongs to the network
+ * session, which all views of the application use. */
+static BOOL sPreventsCrossSiteTracking;
+
 /* Private methods, declared so the C callbacks below can reference them. */
 @interface WebView (GSPrivate)
 - (void)_setUpWebView;
@@ -540,6 +544,17 @@ static void watchDownloads(void)
 
 @implementation WebView
 
++ (void)setPreventsCrossSiteTracking:(BOOL)flag
+{
+    sPreventsCrossSiteTracking = flag;
+    webkit_network_session_set_itp_enabled(webkit_network_session_get_default(), flag ? TRUE : FALSE);
+}
+
++ (BOOL)preventsCrossSiteTracking
+{
+    return sPreventsCrossSiteTracking;
+}
+
 - (id)initWithFrame:(NSRect)frameRect
 {
     self = [super initWithFrame:frameRect];
@@ -586,12 +601,29 @@ static void watchDownloads(void)
     wpe_display_set_available_input_devices(IMPL->display,
         (WPEAvailableInputDevices)(WPE_AVAILABLE_INPUT_DEVICE_MOUSE | WPE_AVAILABLE_INPUT_DEVICE_KEYBOARD));
 
+    /* The autoplay policy can only be given when the view is made. */
+    WebKitAutoplayPolicy autoplay;
+    switch ([[self preferences] autoplayPolicy]) {
+    case WebAutoplayAllowedWithoutSound:
+        autoplay = WEBKIT_AUTOPLAY_ALLOW_WITHOUT_SOUND;
+        break;
+    case WebAutoplayDenied:
+        autoplay = WEBKIT_AUTOPLAY_DENY;
+        break;
+    default:
+        autoplay = WEBKIT_AUTOPLAY_ALLOW;
+        break;
+    }
+    WebKitWebsitePolicies *policies = webkit_website_policies_new_with_policies("autoplay", autoplay, NULL);
     if (related)
         IMPL->webView = WEBKIT_WEB_VIEW(g_object_new(WEBKIT_TYPE_WEB_VIEW,
-                                                    "related-view", related, NULL));
+                                                    "related-view", related,
+                                                    "website-policies", policies, NULL));
     else
         IMPL->webView = WEBKIT_WEB_VIEW(g_object_new(WEBKIT_TYPE_WEB_VIEW,
-                                                    "display", IMPL->display, NULL));
+                                                    "display", IMPL->display,
+                                                    "website-policies", policies, NULL));
+    g_object_unref(policies);
     IMPL->relatedPending = related != NULL;
     IMPL->wpeView = webkit_web_view_get_wpe_view(IMPL->webView);
     if (!IMPL->wpeView) {
@@ -1592,6 +1624,7 @@ static void onJSFinished(GObject *src, GAsyncResult *res, gpointer data)
         "default-font-size", (guint32)[p defaultFontSize],
         "default-monospace-font-size", (guint32)[p defaultFixedFontSize],
         "minimum-font-size", (guint32)[p minimumFontSize],
+        "enable-hyperlink-auditing", [p isHyperlinkAuditingEnabled] ? TRUE : FALSE,
         NULL);
     /* For debugging pages: with WEBKIT_CONSOLE_STDOUT set, their console
      * messages (errors included) are printed on the application's stdout. */
