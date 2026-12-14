@@ -49,18 +49,9 @@ typedef struct GSWebViewImpl {
  * NSBitmapImageRep wants R,G,B,A, so swap the red and blue channels.
  * Stride may exceed width*4, so copy row by row.
  */
-static NSBitmapImageRep *repFromSHM(WPEBufferSHM *shm, int w, int h)
+static NSBitmapImageRep *newFrameRep(int w, int h)
 {
-    GBytes *bytes = wpe_buffer_shm_get_data(shm);
-    if (!bytes)
-        return nil;
-    gsize srcLen = 0;
-    const unsigned char *src = (const unsigned char *)g_bytes_get_data(bytes, &srcLen);
-    guint stride = wpe_buffer_shm_get_stride(shm);
-    if (!src || (gsize)stride * h > srcLen)
-        return nil;
-
-    NSBitmapImageRep *rep = [[NSBitmapImageRep alloc]
+    return [[NSBitmapImageRep alloc]
         initWithBitmapDataPlanes:NULL
                       pixelsWide:w
                       pixelsHigh:h
@@ -71,14 +62,24 @@ static NSBitmapImageRep *repFromSHM(WPEBufferSHM *shm, int w, int h)
                   colorSpaceName:NSDeviceRGBColorSpace
                      bytesPerRow:w * 4
                     bitsPerPixel:32];
-    if (!rep)
-        return nil;
+}
 
+/* Copies rectangle r of the buffer into rep, red and blue swapped. */
+static BOOL copyFromSHM(WPEBufferSHM *shm, NSBitmapImageRep *rep, WPERectangle r)
+{
+    GBytes *bytes = wpe_buffer_shm_get_data(shm);
+    gsize srcLen = 0;
+    const unsigned char *src = bytes ? (const unsigned char *)g_bytes_get_data(bytes, &srcLen) : NULL;
+    guint stride = wpe_buffer_shm_get_stride(shm);
+    int w = (int)[rep pixelsWide], h = (int)[rep pixelsHigh];
     unsigned char *dst = [rep bitmapData];
-    for (int y = 0; y < h; y++) {
-        const unsigned char *s = src + (size_t)y * stride;
-        unsigned char *d = dst + (size_t)y * w * 4;
-        for (int x = 0; x < w; x++) {
+
+    if (!src || (gsize)stride * h > srcLen)
+        return NO;
+    for (int y = r.y; y < r.y + r.height; y++) {
+        const unsigned char *s = src + (size_t)y * stride + (size_t)r.x * 4;
+        unsigned char *d = dst + (size_t)y * w * 4 + (size_t)r.x * 4;
+        for (int x = 0; x < r.width; x++) {
             d[0] = s[2];  /* R <- R (BGRA byte 2) */
             d[1] = s[1];  /* G */
             d[2] = s[0];  /* B <- B (BGRA byte 0) */
@@ -86,7 +87,48 @@ static NSBitmapImageRep *repFromSHM(WPEBufferSHM *shm, int w, int h)
             s += 4; d += 4;
         }
     }
-    return rep;
+    return YES;
+}
+
+/* ---- What changed in a frame ----
+ * A page that animates a few pixels (a blinking cursor, a meter) still
+ * sends whole frames, many a second; converting and drawing all of each
+ * made Browser and the X server busy enough on a small machine to starve a
+ * page's audio. WebKit tells the view which rectangles changed, but only
+ * through the view class's render_buffer, not the buffer-rendered signal:
+ * the class's method is wrapped to keep them for -_bufferRendered:. */
+
+static GQuark damageQuark(void)
+{
+    static GQuark quark;
+    if (!quark)
+        quark = g_quark_from_static_string("gs-webview-damage");
+    return quark;
+}
+
+static gboolean (*classRenderBuffer)(WPEView *, WPEBuffer *, const WPERectangle *, guint, GError **);
+
+static gboolean renderBufferKeepingDamage(WPEView *view, WPEBuffer *buffer,
+                                          const WPERectangle *damage, guint count, GError **error)
+{
+    /* None given means the whole frame. */
+    GArray *rects = NULL;
+    if (count) {
+        rects = g_array_sized_new(FALSE, FALSE, sizeof(WPERectangle), count);
+        g_array_append_vals(rects, damage, count);
+    }
+    g_object_set_qdata_full(G_OBJECT(view), damageQuark(), rects,
+                            (GDestroyNotify)g_array_unref);
+    return classRenderBuffer(view, buffer, damage, count, error);
+}
+
+static void keepDamageOf(WPEView *view)
+{
+    WPEViewClass *viewClass = WPE_VIEW_GET_CLASS(view);
+    if (viewClass->render_buffer != renderBufferKeepingDamage) {
+        classRenderBuffer = viewClass->render_buffer;
+        viewClass->render_buffer = renderBufferKeepingDamage;
+    }
 }
 
 /* ---- Cookie storage ----------------------------------------------------
@@ -160,6 +202,7 @@ static BOOL sPreventsCrossSiteTracking;
 - (void)_readyToShow;
 - (void)_close;
 - (void)_bufferRendered:(void *)bufferPtr;
+- (void)_concatFlipForHeight:(CGFloat)height atY:(CGFloat)y;
 - (void)_loadChanged:(int)event;
 - (void)_loadFailed:(const char *)uri message:(const char *)msg code:(NSInteger)code;
 - (void)_titleChanged;
@@ -844,6 +887,7 @@ static void watchDownloads(void)
         NSLog(@"WebView: failed to obtain WPEView");
         return;
     }
+    keepDamageOf(IMPL->wpeView);
 
     int w = (int)NSWidth(frameRect), h = (int)NSHeight(frameRect);
     if (w > 0 && h > 0)
@@ -965,12 +1009,34 @@ static void watchDownloads(void)
         return;
     }
     int w = wpe_buffer_get_width(buffer), h = wpe_buffer_get_height(buffer);
-    NSBitmapImageRep *rep = repFromSHM(WPE_BUFFER_SHM(buffer), w, h);
-    if (rep) {
+    GArray *damage = g_object_steal_qdata(G_OBJECT(IMPL->wpeView), damageQuark());
+    WPERectangle whole = {0, 0, w, h};
+    const WPERectangle *rects = &whole;
+    guint count = 1;
+
+    /* A new size needs the whole frame; otherwise only what changed. */
+    if (!IMPL->rep || [IMPL->rep pixelsWide] != w || [IMPL->rep pixelsHigh] != h) {
         [IMPL->rep release];
-        IMPL->rep = rep;
-        [self setNeedsDisplay:YES];
+        IMPL->rep = newFrameRep(w, h);
+    } else if (damage) {
+        rects = (const WPERectangle *)damage->data;
+        count = damage->len;
     }
+    for (guint i = 0; IMPL->rep && i < count; i++) {
+        /* Damage is clipped to the frame: WebKit may round outward. */
+        WPERectangle r = rects[i];
+        int x1 = MAX(r.x, 0), y1 = MAX(r.y, 0);
+        int x2 = MIN(r.x + r.width, w), y2 = MIN(r.y + r.height, h);
+        if (x2 <= x1 || y2 <= y1)
+            continue;
+        r.x = x1; r.y = y1; r.width = x2 - x1; r.height = y2 - y1;
+        if (!copyFromSHM(WPE_BUFFER_SHM(buffer), IMPL->rep, r))
+            break;
+        /* The view is flipped: web and view coordinates are the same. */
+        [self setNeedsDisplayInRect:NSMakeRect(r.x, r.y, r.width, r.height)];
+    }
+    if (damage)
+        g_array_unref(damage);
     /* NOTE: do NOT call wpe_view_buffer_rendered() here — that function is what
      * *emits* this signal (WPEView.cpp:983), so calling it would recurse until
      * the stack overflows. We are an observer; the headless WPEView already
@@ -1417,21 +1483,61 @@ static SEL credentialSelector(void)
     }
 
     NSRect b = [self bounds];
+    int w = (int)[IMPL->rep pixelsWide], h = (int)[IMPL->rep pixelsHigh];
     NSGraphicsContext *ctx = [NSGraphicsContext currentContext];
-    [ctx saveGraphicsState];
 
-    /* This view is flipped so that AppKit event coordinates line up with web
-     * coordinates (origin top-left). NSBitmapImageRep draws bottom-up, so undo
-     * the flip for the blit only. */
+    /* While the view is being resized the frame of the old size is shown
+     * stretched until WebKit sends one of the new size. */
+    if (w != (int)NSWidth(b) || h != (int)NSHeight(b)) {
+        [ctx saveGraphicsState];
+        [self _concatFlipForHeight:NSHeight(b) atY:0.0];
+        [IMPL->rep drawInRect:NSMakeRect(0.0, 0.0, NSWidth(b), NSHeight(b))];
+        [ctx restoreGraphicsState];
+        return;
+    }
+
+    /* Only what needs drawing, each part through a bitmap that points into
+     * the frame: drawing an image converts all of its pixels, so drawing the
+     * whole frame for a small change cost as much as a full one. */
+    const NSRect *rects;
+    NSInteger count;
+    [self getRectsBeingDrawn:&rects count:&count];
+    for (NSInteger i = 0; i < count; i++) {
+        int x1 = MAX((int)floor(NSMinX(rects[i])), 0), y1 = MAX((int)floor(NSMinY(rects[i])), 0);
+        int x2 = MIN((int)ceil(NSMaxX(rects[i])), w), y2 = MIN((int)ceil(NSMaxY(rects[i])), h);
+        if (x2 <= x1 || y2 <= y1)
+            continue;
+        unsigned char *origin = [IMPL->rep bitmapData] + (size_t)y1 * w * 4 + (size_t)x1 * 4;
+        NSBitmapImageRep *part = [[NSBitmapImageRep alloc]
+            initWithBitmapDataPlanes:&origin
+                          pixelsWide:x2 - x1
+                          pixelsHigh:y2 - y1
+                       bitsPerSample:8
+                     samplesPerPixel:4
+                            hasAlpha:YES
+                            isPlanar:NO
+                      colorSpaceName:NSDeviceRGBColorSpace
+                         bytesPerRow:w * 4
+                        bitsPerPixel:32];
+        [ctx saveGraphicsState];
+        [self _concatFlipForHeight:y2 - y1 atY:y1];
+        [part drawInRect:NSMakeRect(x1, 0.0, x2 - x1, y2 - y1)];
+        [ctx restoreGraphicsState];
+        [part release];
+    }
+}
+
+/* This view is flipped so that AppKit event coordinates line up with web
+ * coordinates (origin top-left). A bitmap draws bottom-up, so the flip is
+ * undone for a blit of height rows whose top is at y. */
+- (void)_concatFlipForHeight:(CGFloat)height atY:(CGFloat)y
+{
     if ([self isFlipped]) {
         NSAffineTransform *t = [NSAffineTransform transform];
-        [t translateXBy:0.0 yBy:NSHeight(b)];
+        [t translateXBy:0.0 yBy:y + height];
         [t scaleXBy:1.0 yBy:-1.0];
         [t concat];
     }
-    [IMPL->rep drawInRect:NSMakeRect(0.0, 0.0, NSWidth(b), NSHeight(b))];
-
-    [ctx restoreGraphicsState];
 }
 
 /* Keep the web content the same size as the view. Otherwise the frame is
@@ -1757,7 +1863,8 @@ static void onJSFinished(GObject *src, GAsyncResult *res, gpointer data)
 
 - (NSBitmapImageRep *)currentFrameImageRep
 {
-    return (IMPL && IMPL->rep) ? [[IMPL->rep retain] autorelease] : nil;
+    /* A copy: the view updates its own in place as frames arrive. */
+    return (IMPL && IMPL->rep) ? [[IMPL->rep copy] autorelease] : nil;
 }
 
 /* ---- Editing and the pasteboard ------------------------------------------
