@@ -145,6 +145,8 @@ static void setUpPersistentCookieStorage(void)
 - (BOOL)_failedWithCertificate:(GTlsCertificate *)certificate errors:(GTlsCertificateFlags)errors
                         forURI:(const char *)uri;
 - (void)_noteInsecureContent;
+- (void)_webProcessTerminated:(NSNumber *)reason;
+- (void)_responsivenessChanged:(NSNumber *)responsive;
 - (void)_progressChanged;
 - (void)_downloadStarted:(WebDownload *)download;
 - (NSString *)_destinationForDownload:(WebDownload *)download suggestedFilename:(NSString *)name;
@@ -230,6 +232,38 @@ static void onInsecureContent(WebKitWebView *v, WebKitInsecureContentEvent event
     (void)v;
     (void)event;
     [(WebView *)data _noteInsecureContent];
+}
+
+/* Told from the run loop, not from inside WebKit's signal, so the
+   application may load a page into the view at once. */
+static void onWebProcessTerminated(WebKitWebView *v, WebKitWebProcessTerminationReason reason,
+                                   gpointer data)
+{
+    WebProcessTerminationReason r;
+
+    (void)v;
+    switch (reason) {
+    case WEBKIT_WEB_PROCESS_EXCEEDED_MEMORY_LIMIT:
+        r = WebProcessExceededMemoryLimit;
+        break;
+    case WEBKIT_WEB_PROCESS_TERMINATED_BY_API:
+        r = WebProcessTerminatedByApplication;
+        break;
+    default:
+        r = WebProcessCrashed;
+        break;
+    }
+    [(WebView *)data performSelector:@selector(_webProcessTerminated:)
+                          withObject:[NSNumber numberWithInt:r] afterDelay:0];
+}
+
+static void onResponsivenessChanged(GObject *o, GParamSpec *p, gpointer data)
+{
+    (void)p;
+    [(WebView *)data performSelector:@selector(_responsivenessChanged:)
+                          withObject:[NSNumber numberWithBool:
+                              webkit_web_view_get_is_web_process_responsive(WEBKIT_WEB_VIEW(o))]
+                          afterDelay:0];
 }
 
 static gboolean onAuthenticate(WebKitWebView *v, WebKitAuthenticationRequest *request, gpointer data)
@@ -600,6 +634,10 @@ static void watchDownloads(void)
                      G_CALLBACK(onReadyToShow), self);
     g_signal_connect(IMPL->webView, "close",
                      G_CALLBACK(onClose), self);
+    g_signal_connect(IMPL->webView, "web-process-terminated",
+                     G_CALLBACK(onWebProcessTerminated), self);
+    g_signal_connect(IMPL->webView, "notify::is-web-process-responsive",
+                     G_CALLBACK(onResponsivenessChanged), self);
     g_signal_connect(IMPL->webView, "decide-policy",
                      G_CALLBACK(onDecidePolicy), self);
     g_object_set_data(G_OBJECT(IMPL->webView), "gs-webview", self);
@@ -862,6 +900,36 @@ static SEL selectorForDialog(WebKitScriptDialogType type)
 - (BOOL)hasInsecureContent
 {
     return IMPL->insecureContent;
+}
+
+- (BOOL)isWebProcessResponsive
+{
+    return IMPL->webView ? webkit_web_view_get_is_web_process_responsive(IMPL->webView) : NO;
+}
+
+- (void)terminateWebProcess
+{
+    if (IMPL->webView) {
+        webkit_web_view_terminate_web_process(IMPL->webView);
+    }
+}
+
+- (void)_webProcessTerminated:(NSNumber *)reason
+{
+    id d = IMPL->uiDelegate;
+
+    if ([d respondsToSelector:@selector(webView:webProcessDidTerminate:)]) {
+        [d webView:self webProcessDidTerminate:(WebProcessTerminationReason)[reason intValue]];
+    }
+}
+
+- (void)_responsivenessChanged:(NSNumber *)responsive
+{
+    id d = IMPL->uiDelegate;
+
+    if ([d respondsToSelector:@selector(webView:webProcessDidBecomeResponsive:)]) {
+        [d webView:self webProcessDidBecomeResponsive:[responsive boolValue]];
+    }
 }
 
 - (void)allowCertificate:(WebCertificate *)certificate forHost:(NSString *)host

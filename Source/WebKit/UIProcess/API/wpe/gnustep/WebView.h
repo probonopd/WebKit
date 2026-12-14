@@ -51,6 +51,13 @@ enum {
 - (void)cancel;
 @end
 
+/* Why the process that ran a view's page has gone. */
+typedef enum {
+    WebProcessCrashed,
+    WebProcessExceededMemoryLimit,
+    WebProcessTerminatedByApplication   /* -terminateWebProcess */
+} WebProcessTerminationReason;
+
 /* Sent when the page asks for a new window (window.open, target=_blank).
  * The application creates the view and the window that shows it. */
 @protocol WebUIDelegate <NSObject>
@@ -96,6 +103,14 @@ enum {
 - (void)webView:(WebView *)sender
     runOpenPanelForFileButtonWithResultListener:(id<WebOpenPanelResultListener>)resultListener
                              allowMultipleFiles:(BOOL)allowMultipleFiles;
+/* The process that ran the page has gone, so nothing on the page works any
+ * more and the view shows only what was last drawn. Loading a page, or
+ * -reload:, starts a new process. Sent from the run loop, so the
+ * application may load or show something right away. */
+- (void)webView:(WebView *)sender webProcessDidTerminate:(WebProcessTerminationReason)reason;
+/* The page's process stopped answering (a script that never ends keeps it
+ * busy), or answers again. -terminateWebProcess ends one that does not. */
+- (void)webView:(WebView *)sender webProcessDidBecomeResponsive:(BOOL)responsive;
 @end
 
 /* Downloads: a link or page that leads to a file WebKit does not display
@@ -146,6 +161,12 @@ enum {
 /* Loads from host go ahead with this certificate, whatever is wrong with it,
  * until the application quits: the user decided to trust it. */
 - (void)allowCertificate:(WebCertificate *)certificate forHost:(NSString *)host;
+
+/* Whether the process running the page answers. */
+- (BOOL)isWebProcessResponsive;
+/* Ends the process running the page, for one that no longer answers; the
+ * UI delegate hears webView:webProcessDidTerminate: as after a crash. */
+- (void)terminateWebProcess;
 
 /* Classic WebKit spellings of the above, for applications written against
  * Apple's API. */
