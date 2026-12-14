@@ -55,11 +55,6 @@ typedef enum {
 - (void)setLoadsImagesAutomatically:(BOOL)flag;
 - (BOOL)loadsImagesAutomatically;
 
-/* Whether following a link may send the pings it names (<a ping>), which
- * only tell a site where its visitors go. On by default, as in WebKit. */
-- (void)setHyperlinkAuditingEnabled:(BOOL)flag;
-- (BOOL)isHyperlinkAuditingEnabled;
-
 /* WebAutoplayAllowed by default, as in WebKit. A view keeps the policy it
  * was created with: WebKit fixes it when the page's process starts. */
 - (void)setAutoplayPolicy:(WebAutoplayPolicy)policy;

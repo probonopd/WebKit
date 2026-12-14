@@ -1624,7 +1624,6 @@ static void onJSFinished(GObject *src, GAsyncResult *res, gpointer data)
         "default-font-size", (guint32)[p defaultFontSize],
         "default-monospace-font-size", (guint32)[p defaultFixedFontSize],
         "minimum-font-size", (guint32)[p minimumFontSize],
-        "enable-hyperlink-auditing", [p isHyperlinkAuditingEnabled] ? TRUE : FALSE,
         NULL);
     /* For debugging pages: with WEBKIT_CONSOLE_STDOUT set, their console
      * messages (errors included) are printed on the application's stdout. */
