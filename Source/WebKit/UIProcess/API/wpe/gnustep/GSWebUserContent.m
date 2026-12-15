@@ -219,6 +219,141 @@ static gboolean onScriptMessage(WebKitUserContentManager *manager, JSCValue *val
     return TRUE;
 }
 
+NSString *const WebContentRuleListErrorDomain = @"WebContentRuleListErrorDomain";
+
+@interface WebContentRuleList (Private)
+- (id)_initWithFilter:(WebKitUserContentFilter *)filter;
+- (WebKitUserContentFilter *)_filter;
+@end
+
+@implementation WebContentRuleList
+
+- (id)_initWithFilter:(WebKitUserContentFilter *)filter
+{
+    if ((self = [super init])) {
+        _filter = filter;   /* the caller's reference */
+    }
+    return self;
+}
+
+- (void)dealloc
+{
+    webkit_user_content_filter_unref(_filter);
+    [super dealloc];
+}
+
+- (WebKitUserContentFilter *)_filter { return _filter; }
+
+- (NSString *)identifier
+{
+    return [NSString stringWithUTF8String:webkit_user_content_filter_get_identifier(_filter)];
+}
+
+@end
+
+static NSError *ruleListError(GError *error)
+{
+    NSError *e = [NSError errorWithDomain:WebContentRuleListErrorDomain
+                                     code:error->code
+                                 userInfo:[NSDictionary dictionaryWithObject:
+                                     [NSString stringWithUTF8String:error->message]
+                                     forKey:NSLocalizedDescriptionKey]];
+    g_error_free(error);
+    return e;
+}
+
+typedef WebKitUserContentFilter *(*GSRuleListFinish)(WebKitUserContentFilterStore *,
+                                                     GAsyncResult *, GError **);
+
+typedef struct GSRuleListCall {
+    void (^handler)(WebContentRuleList *, NSError *);
+    GSRuleListFinish finish;
+} GSRuleListCall;
+
+static void onRuleList(GObject *src, GAsyncResult *res, gpointer data)
+{
+    GSRuleListCall *call = data;
+    GError *error = NULL;
+    WebKitUserContentFilter *filter = call->finish(WEBKIT_USER_CONTENT_FILTER_STORE(src), res, &error);
+
+    if (filter) {
+        WebContentRuleList *list = [[WebContentRuleList alloc] _initWithFilter:filter];
+        call->handler(list, nil);
+        [list release];
+    } else {
+        call->handler(nil, ruleListError(error));
+    }
+    Block_release(call->handler);
+    g_free(call);
+}
+
+static void onRuleListRemoved(GObject *src, GAsyncResult *res, gpointer data)
+{
+    void (^handler)(NSError *) = data;
+    GError *error = NULL;
+
+    if (webkit_user_content_filter_store_remove_finish(WEBKIT_USER_CONTENT_FILTER_STORE(src), res, &error)) {
+        handler(nil);
+    } else {
+        handler(ruleListError(error));
+    }
+    Block_release(handler);
+}
+
+@implementation WebContentRuleListStore
+
+- (id)initWithDirectory:(NSString *)path
+{
+    if ((self = [super init])) {
+        _store = webkit_user_content_filter_store_new([path fileSystemRepresentation]);
+    }
+    return self;
+}
+
+- (void)dealloc
+{
+    g_object_unref(_store);
+    [super dealloc];
+}
+
+- (GSRuleListCall *)_callWithHandler:(void (^)(WebContentRuleList *, NSError *))handler
+                              finish:(GSRuleListFinish)finish
+{
+    GSRuleListCall *call = g_new0(GSRuleListCall, 1);
+
+    call->handler = Block_copy(handler);
+    call->finish = finish;
+    return call;
+}
+
+- (void)compileContentRuleListForIdentifier:(NSString *)identifier
+                     encodedContentRuleList:(NSData *)json
+                          completionHandler:(void (^)(WebContentRuleList *, NSError *))handler
+{
+    /* WebKit reads the source after this returns, so it gets its own copy. */
+    GBytes *source = g_bytes_new([json bytes], [json length]);
+
+    webkit_user_content_filter_store_save(_store, [identifier UTF8String], source, NULL, onRuleList,
+        [self _callWithHandler:handler finish:webkit_user_content_filter_store_save_finish]);
+    g_bytes_unref(source);
+}
+
+- (void)lookUpContentRuleListForIdentifier:(NSString *)identifier
+                         completionHandler:(void (^)(WebContentRuleList *, NSError *))handler
+{
+    webkit_user_content_filter_store_load(_store, [identifier UTF8String], NULL, onRuleList,
+        [self _callWithHandler:handler finish:webkit_user_content_filter_store_load_finish]);
+}
+
+- (void)removeContentRuleListForIdentifier:(NSString *)identifier
+                         completionHandler:(void (^)(NSError *))handler
+{
+    webkit_user_content_filter_store_remove(_store, [identifier UTF8String], NULL, onRuleListRemoved,
+                                            Block_copy(handler));
+}
+
+@end
+
 @implementation WebUserContentController
 
 - (id)_initWithManager:(WebKitUserContentManager *)manager webView:(WebView *)webView
@@ -228,6 +363,7 @@ static gboolean onScriptMessage(WebKitUserContentManager *manager, JSCValue *val
         _webView = webView;
         _handlers = [[NSMutableDictionary alloc] init];
         _scripts = [[NSMutableArray alloc] init];
+        _ruleLists = [[NSMutableArray alloc] init];
     }
     return self;
 }
@@ -251,6 +387,7 @@ static gboolean onScriptMessage(WebKitUserContentManager *manager, JSCValue *val
     [self _webViewWillGo];
     [_handlers release];
     [_scripts release];
+    [_ruleLists release];
     g_object_unref(_manager);
     [super dealloc];
 }
@@ -270,6 +407,29 @@ static gboolean onScriptMessage(WebKitUserContentManager *manager, JSCValue *val
 {
     webkit_user_content_manager_remove_all_scripts(_manager);
     [_scripts removeAllObjects];
+}
+
+- (void)addContentRuleList:(WebContentRuleList *)list
+{
+    webkit_user_content_manager_add_filter(_manager, [list _filter]);
+    [_ruleLists addObject:list];
+}
+
+- (void)removeContentRuleList:(WebContentRuleList *)list
+{
+    webkit_user_content_manager_remove_filter(_manager, [list _filter]);
+    [_ruleLists removeObjectIdenticalTo:list];
+}
+
+- (void)removeAllContentRuleLists
+{
+    webkit_user_content_manager_remove_all_filters(_manager);
+    [_ruleLists removeAllObjects];
+}
+
+- (NSArray *)contentRuleLists
+{
+    return [[_ruleLists copy] autorelease];
 }
 
 - (void)addScriptMessageHandler:(id<WebScriptMessageHandler>)handler

@@ -67,15 +67,50 @@ typedef enum {
                         reply:(id<WebScriptMessageReply>)reply;
 @end
 
+/* Rules that block or hide content, in WebKit's content blocker JSON
+ * format. Compiling a list of tens of thousands of rules takes seconds, so
+ * a store compiles it once into its directory, and later launches only
+ * look it up there by identifier. */
+@interface WebContentRuleList : NSObject
+{
+    void *_filter;   /* WebKitUserContentFilter */
+}
+- (NSString *)identifier;
+@end
+
+/* The domain of the errors below; the codes are WebKit's
+ * WebKitUserContentFilterError (0 invalid source, 1 not found). */
+extern NSString *const WebContentRuleListErrorDomain;
+
+@interface WebContentRuleListStore : NSObject
+{
+    void *_store;    /* WebKitUserContentFilterStore */
+}
+- (id)initWithDirectory:(NSString *)path;
+/* Replaces a compiled list of the same identifier. */
+- (void)compileContentRuleListForIdentifier:(NSString *)identifier
+                     encodedContentRuleList:(NSData *)json
+                          completionHandler:(void (^)(WebContentRuleList *list, NSError *error))handler;
+- (void)lookUpContentRuleListForIdentifier:(NSString *)identifier
+                         completionHandler:(void (^)(WebContentRuleList *list, NSError *error))handler;
+- (void)removeContentRuleListForIdentifier:(NSString *)identifier
+                         completionHandler:(void (^)(NSError *error))handler;
+@end
+
 /* Each WebView has one, for the pages it loads from then on: scripts added
- * run from the next page on. */
+ * run from the next page on. Rule lists apply to the next request. */
 @interface WebUserContentController : NSObject
 {
     void *_manager;          /* WebKitUserContentManager */
     WebView *_webView;       /* unretained: it owns this */
     NSMutableDictionary *_handlers;   /* name -> GSWebScriptHandlerEntry */
     NSMutableArray *_scripts;
+    NSMutableArray *_ruleLists;
 }
+- (void)addContentRuleList:(WebContentRuleList *)list;
+- (void)removeContentRuleList:(WebContentRuleList *)list;
+- (void)removeAllContentRuleLists;
+- (NSArray *)contentRuleLists;
 - (void)addUserScript:(WebUserScript *)script;
 - (NSArray *)userScripts;
 - (void)removeAllUserScripts;
