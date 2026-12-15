@@ -42,6 +42,7 @@ typedef struct GSWebViewImpl {
     NSInteger        lastPasteboardCount;
     NSTimer         *clipboardTimer;      /* keeps the two clipboards in step */
     BOOL             insecureContent;     /* since the last load started */
+    BOOL             fullScreen;          /* the page is in full screen */
     NSImage         *icon;                /* the page's favicon */
     WebUserContentController *userContent;
 } GSWebViewImpl;
@@ -286,6 +287,7 @@ static void applyCookiePolicy(WebKitNetworkSession *session)
 - (void)_responsivenessChanged:(NSNumber *)responsive;
 - (void)_captureStateChanged;
 - (void)_audioStateChanged;
+- (void)_fullScreenChanged:(NSNumber *)on;
 - (void)_progressChanged;
 - (void)_downloadStarted:(WebDownload *)download;
 - (NSString *)_destinationForDownload:(WebDownload *)download suggestedFilename:(NSString *)name;
@@ -634,6 +636,25 @@ static void onAudioStateChanged(GObject *o, GParamSpec *p, gpointer data)
     (void)o;
     (void)p;
     [(WebView *)data performSelector:@selector(_audioStateChanged) withObject:nil afterDelay:0];
+}
+
+/* Not handled here, so the view's headless toplevel takes the page to full
+ * screen at once; the window is the application's to change, later, from
+ * the run loop. */
+static gboolean onEnterFullScreen(WebKitWebView *v, gpointer data)
+{
+    (void)v;
+    [(WebView *)data performSelector:@selector(_fullScreenChanged:)
+                          withObject:[NSNumber numberWithBool:YES] afterDelay:0];
+    return FALSE;
+}
+
+static gboolean onLeaveFullScreen(WebKitWebView *v, gpointer data)
+{
+    (void)v;
+    [(WebView *)data performSelector:@selector(_fullScreenChanged:)
+                          withObject:[NSNumber numberWithBool:NO] afterDelay:0];
+    return FALSE;
 }
 
 static void onCaptureStateChanged(GObject *o, GParamSpec *p, gpointer data)
@@ -1148,6 +1169,10 @@ static void releasePrivateSession(void)
                      G_CALLBACK(onAudioStateChanged), self);
     g_signal_connect(IMPL->webView, "notify::is-muted",
                      G_CALLBACK(onAudioStateChanged), self);
+    g_signal_connect(IMPL->webView, "enter-fullscreen",
+                     G_CALLBACK(onEnterFullScreen), self);
+    g_signal_connect(IMPL->webView, "leave-fullscreen",
+                     G_CALLBACK(onLeaveFullScreen), self);
     g_signal_connect(IMPL->webView, "notify::camera-capture-state",
                      G_CALLBACK(onCaptureStateChanged), self);
     g_signal_connect(IMPL->webView, "notify::microphone-capture-state",
@@ -1754,6 +1779,38 @@ static WebMediaCaptureState captureState(WebKitMediaCaptureState state)
 
     if ([d respondsToSelector:@selector(webViewAudioStateDidChange:)])
         [d webViewAudioStateDidChange:self];
+}
+
+- (BOOL)isInFullScreen
+{
+    return IMPL->fullScreen;
+}
+
+/* Taking the headless toplevel out of full screen is what WebKit reads as
+ * the window leaving it: it takes the page out and says so through
+ * leave-fullscreen. */
+- (void)exitFullScreen
+{
+    if (IMPL->webView && IMPL->fullScreen) {
+        wpe_toplevel_unfullscreen(wpe_view_get_toplevel(IMPL->wpeView));
+    }
+}
+
+- (void)_fullScreenChanged:(NSNumber *)on
+{
+    id d = IMPL->uiDelegate;
+
+    if (IMPL->fullScreen == [on boolValue]) {
+        return;
+    }
+    IMPL->fullScreen = [on boolValue];
+    if (IMPL->fullScreen) {
+        if ([d respondsToSelector:@selector(webViewEnterFullScreen:)]) {
+            [d webViewEnterFullScreen:self];
+        }
+    } else if ([d respondsToSelector:@selector(webViewExitFullScreen:)]) {
+        [d webViewExitFullScreen:self];
+    }
 }
 
 - (void)_captureStateChanged

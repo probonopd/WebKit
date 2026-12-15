@@ -162,6 +162,13 @@ typedef enum {
 /* The page started or stopped playing sound, or was muted or unmuted; see
  * -isPlayingAudio and -isMuted. Sent from the run loop. */
 - (void)webViewAudioStateDidChange:(WebView *)sender;
+/* The page went full screen (element.requestFullscreen(), a video's full
+ * screen button): what it asked for now fills the view. Show the view
+ * alone on the whole screen. Sent from the run loop. */
+- (void)webViewEnterFullScreen:(WebView *)sender;
+/* The page left full screen, on its own or after -exitFullScreen; give
+ * the view its place back. Sent from the run loop. */
+- (void)webViewExitFullScreen:(WebView *)sender;
 @end
 
 /* Downloads: a link or page that leads to a file WebKit does not display
@@ -295,6 +302,11 @@ extern NSString *const WebActionIsRedirectKey;
 - (BOOL)isPlayingAudio;
 - (BOOL)isMuted;
 - (void)setMuted:(BOOL)muted;
+
+/* Whether the page is in full screen (see -webViewEnterFullScreen:), and
+ * taking it out, as Escape does on the page. */
+- (BOOL)isInFullScreen;
+- (void)exitFullScreen;
 
 /* Classic WebKit spellings of the above, for applications written against
  * Apple's API. */
