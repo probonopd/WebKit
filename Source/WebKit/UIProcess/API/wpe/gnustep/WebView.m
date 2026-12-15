@@ -195,6 +195,14 @@ void GSWebSetUpNetworkSession(void)
 /* Shared by every view: WebKit's tracking prevention belongs to the network
  * session, which all views of the application use. */
 static BOOL sPreventsCrossSiteTracking;
+static BOOL sBlocksThirdPartyCookies;
+
+static void applyCookiePolicy(WebKitNetworkSession *session)
+{
+    webkit_cookie_manager_set_accept_policy(webkit_network_session_get_cookie_manager(session),
+        sBlocksThirdPartyCookies ? WEBKIT_COOKIE_POLICY_ACCEPT_NO_THIRD_PARTY
+                                 : WEBKIT_COOKIE_POLICY_ACCEPT_ALWAYS);
+}
 
 /* Private methods, declared so the C callbacks below can reference them. */
 @interface WebView (GSPrivate)
@@ -878,6 +886,7 @@ static WebKitNetworkSession *retainPrivateSession(void)
     if (!sPrivateSession) {
         sPrivateSession = webkit_network_session_new_ephemeral();
         webkit_network_session_set_itp_enabled(sPrivateSession, sPreventsCrossSiteTracking);
+        applyCookiePolicy(sPrivateSession);
         g_signal_connect(sPrivateSession, "download-started", G_CALLBACK(onDownloadStarted), NULL);
     }
     sPrivateViews++;
@@ -905,6 +914,20 @@ static void releasePrivateSession(void)
 + (BOOL)preventsCrossSiteTracking
 {
     return sPreventsCrossSiteTracking;
+}
+
++ (void)setBlocksThirdPartyCookies:(BOOL)flag
+{
+    sBlocksThirdPartyCookies = flag;
+    GSWebSetUpNetworkSession();
+    applyCookiePolicy(webkit_network_session_get_default());
+    if (sPrivateSession)
+        applyCookiePolicy(sPrivateSession);
+}
+
++ (BOOL)blocksThirdPartyCookies
+{
+    return sBlocksThirdPartyCookies;
 }
 
 - (id)initWithFrame:(NSRect)frameRect

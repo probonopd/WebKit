@@ -229,6 +229,12 @@ extern NSString *const WebActionIsRedirectKey;
 + (void)setPreventsCrossSiteTracking:(BOOL)flag;
 + (BOOL)preventsCrossSiteTracking;
 
+/* Refuse cookies from sites other than the page's own, for every view of
+ * the application. A site that asks with the Storage Access API may still
+ * get its own. Off by default, as in WebKit. */
++ (void)setBlocksThirdPartyCookies:(BOOL)flag;
++ (BOOL)blocksThirdPartyCookies;
+
 /* A view whose pages leave nothing behind: cookies, storage and cache live
  * in memory only, shared by all private views of the application and gone
  * when the last of them goes. A view a private page opens (window.open) is
