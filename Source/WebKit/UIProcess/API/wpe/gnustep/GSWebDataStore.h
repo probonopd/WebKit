@@ -14,7 +14,11 @@ enum {
      * caches, and the offline application cache. */
     WebDataTypeStorage = 1 << 1,
     WebDataTypeCache   = 1 << 2,   /* in memory and on disk */
+    /* What tracking prevention knows of the site: how it is classified,
+     * when it was used, and the storage access it was allowed. */
+    WebDataTypeTracking = 1 << 3,
     WebDataTypeAll     = WebDataTypeCookies | WebDataTypeStorage | WebDataTypeCache
+                       | WebDataTypeTracking
 };
 typedef NSUInteger WebDataTypes;
 

@@ -18,6 +18,9 @@ static WebKitWebsiteDataTypes webKitTypes(WebDataTypes types)
     if (types & WebDataTypeCache) {
         t |= WEBKIT_WEBSITE_DATA_MEMORY_CACHE | WEBKIT_WEBSITE_DATA_DISK_CACHE;
     }
+    if (types & WebDataTypeTracking) {
+        t |= WEBKIT_WEBSITE_DATA_ITP;
+    }
     return (WebKitWebsiteDataTypes)t;
 }
 
@@ -33,6 +36,9 @@ static WebDataTypes typesFromWebKit(WebKitWebsiteDataTypes t)
     }
     if (t & webKitTypes(WebDataTypeCache)) {
         types |= WebDataTypeCache;
+    }
+    if (t & webKitTypes(WebDataTypeTracking)) {
+        types |= WebDataTypeTracking;
     }
     return types;
 }
