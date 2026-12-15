@@ -232,6 +232,7 @@ static BOOL sPreventsCrossSiteTracking;
 - (void)_webProcessTerminated:(NSNumber *)reason;
 - (void)_responsivenessChanged:(NSNumber *)responsive;
 - (void)_captureStateChanged;
+- (void)_audioStateChanged;
 - (void)_progressChanged;
 - (void)_downloadStarted:(WebDownload *)download;
 - (NSString *)_destinationForDownload:(WebDownload *)download suggestedFilename:(NSString *)name;
@@ -574,6 +575,13 @@ static void onResponsivenessChanged(GObject *o, GParamSpec *p, gpointer data)
                           withObject:[NSNumber numberWithBool:
                               webkit_web_view_get_is_web_process_responsive(WEBKIT_WEB_VIEW(o))]
                           afterDelay:0];
+}
+
+static void onAudioStateChanged(GObject *o, GParamSpec *p, gpointer data)
+{
+    (void)o;
+    (void)p;
+    [(WebView *)data performSelector:@selector(_audioStateChanged) withObject:nil afterDelay:0];
 }
 
 static void onCaptureStateChanged(GObject *o, GParamSpec *p, gpointer data)
@@ -1051,6 +1059,10 @@ static void releasePrivateSession(void)
                      G_CALLBACK(onWebProcessTerminated), self);
     g_signal_connect(IMPL->webView, "notify::is-web-process-responsive",
                      G_CALLBACK(onResponsivenessChanged), self);
+    g_signal_connect(IMPL->webView, "notify::is-playing-audio",
+                     G_CALLBACK(onAudioStateChanged), self);
+    g_signal_connect(IMPL->webView, "notify::is-muted",
+                     G_CALLBACK(onAudioStateChanged), self);
     g_signal_connect(IMPL->webView, "notify::camera-capture-state",
                      G_CALLBACK(onCaptureStateChanged), self);
     g_signal_connect(IMPL->webView, "notify::microphone-capture-state",
@@ -1633,6 +1645,30 @@ static WebMediaCaptureState captureState(WebKitMediaCaptureState state)
         return;
     webkit_web_view_set_camera_capture_state(IMPL->webView, WEBKIT_MEDIA_CAPTURE_STATE_NONE);
     webkit_web_view_set_microphone_capture_state(IMPL->webView, WEBKIT_MEDIA_CAPTURE_STATE_NONE);
+}
+
+- (BOOL)isPlayingAudio
+{
+    return IMPL->webView && webkit_web_view_is_playing_audio(IMPL->webView);
+}
+
+- (BOOL)isMuted
+{
+    return IMPL->webView && webkit_web_view_get_is_muted(IMPL->webView);
+}
+
+- (void)setMuted:(BOOL)muted
+{
+    if (IMPL->webView)
+        webkit_web_view_set_is_muted(IMPL->webView, muted ? TRUE : FALSE);
+}
+
+- (void)_audioStateChanged
+{
+    id d = IMPL->uiDelegate;
+
+    if ([d respondsToSelector:@selector(webViewAudioStateDidChange:)])
+        [d webViewAudioStateDidChange:self];
 }
 
 - (void)_captureStateChanged

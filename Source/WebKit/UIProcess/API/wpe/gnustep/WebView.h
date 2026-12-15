@@ -159,6 +159,9 @@ typedef enum {
 /* The page started or stopped using the camera or the microphone; see
  * -cameraCaptureState and -microphoneCaptureState. Sent from the run loop. */
 - (void)webViewMediaCaptureStateDidChange:(WebView *)sender;
+/* The page started or stopped playing sound, or was muted or unmuted; see
+ * -isPlayingAudio and -isMuted. Sent from the run loop. */
+- (void)webViewAudioStateDidChange:(WebView *)sender;
 @end
 
 /* Downloads: a link or page that leads to a file WebKit does not display
@@ -275,6 +278,12 @@ extern NSString *const WebActionIsRedirectKey;
 /* Takes the camera and the microphone away from the page; it has to ask
  * for them again. */
 - (void)stopMediaCapture;
+
+/* Whether the page plays sound now (muted or not), and whether its sound
+ * is muted. */
+- (BOOL)isPlayingAudio;
+- (BOOL)isMuted;
+- (void)setMuted:(BOOL)muted;
 
 /* Classic WebKit spellings of the above, for applications written against
  * Apple's API. */
