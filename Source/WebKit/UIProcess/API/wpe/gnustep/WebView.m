@@ -2097,13 +2097,17 @@ static guint keysymForNSEvent(NSEvent *e)
 {
     if (!IMPL || !IMPL->wpeView) return;
     NSPoint p = [self convertPoint:[e locationInWindow] fromView:nil];
-    /* AppKit scroll deltas are in "lines"; WebKit expects pixels for precise
-     * deltas. Scale by a typical line height. */
-    const double kLine = 40.0;
+    /* The X11 backend reports a wheel as clicks (one per notch). Sent as
+     * clicks rather than as precise pixels, WebKit scrolls by its own line
+     * step for the view's size and animates the scroll, as with a wheel in
+     * other browsers; precise deltas are meant for touchpads and are
+     * applied at once, which jumps. AppKit's deltas are positive towards
+     * the top and left, WPE's towards the bottom and right; the system's
+     * scroll direction is already in AppKit's. */
     WPEEvent *ev = wpe_event_scroll_new(IMPL->wpeView, WPE_INPUT_SOURCE_MOUSE,
         timeFromNSEvent(e), modifiersFromNSEvent(e),
-        [e deltaX] * kLine, [e deltaY] * kLine,
-        TRUE /* precise */, FALSE /* is_stop */, p.x, p.y);
+        -[e deltaX], -[e deltaY],
+        FALSE /* precise */, FALSE /* is_stop */, p.x, p.y);
     if (!ev) return;
     wpe_view_event(IMPL->wpeView, ev);
     wpe_event_unref(ev);
@@ -2511,6 +2515,7 @@ static void onJSFinished(GObject *src, GAsyncResult *res, gpointer data)
         "default-font-size", (guint32)[p defaultFontSize],
         "default-monospace-font-size", (guint32)[p defaultFixedFontSize],
         "minimum-font-size", (guint32)[p minimumFontSize],
+        "enable-smooth-scrolling", TRUE,
         NULL);
     /* For debugging pages: with WEBKIT_CONSOLE_STDOUT set, their console
      * messages (errors included) are printed on the application's stdout. */
