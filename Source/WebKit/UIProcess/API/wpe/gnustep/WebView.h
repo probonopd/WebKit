@@ -235,6 +235,11 @@ extern NSString *const WebActionIsRedirectKey;
 + (void)setBlocksThirdPartyCookies:(BOOL)flag;
 + (BOOL)blocksThirdPartyCookies;
 
+/* HTTP headers added to every request of every page, such as DNT: 1. They
+ * apply from the next request on, also in pages already open. */
++ (void)setAdditionalRequestHeaders:(NSDictionary *)headers;
++ (NSDictionary *)additionalRequestHeaders;
+
 /* A view whose pages leave nothing behind: cookies, storage and cache live
  * in memory only, shared by all private views of the application and gone
  * when the last of them goes. A view a private page opens (window.open) is

@@ -12,6 +12,7 @@
 #include <wpe/wpe-platform.h>
 #include <wpe/headless/wpe-headless.h>
 #include <xkbcommon/xkbcommon-keysyms.h>
+#include <dlfcn.h>
 
 NSString * const WebViewProgressStartedNotification  = @"WebViewProgressStartedNotification";
 NSString * const WebViewProgressFinishedNotification = @"WebViewProgressFinishedNotification";
@@ -177,6 +178,8 @@ static void setUpPersistentCookieStorage(void)
 
 /* What every use of the network session needs first; WebDataStore uses it
  * too, as it may be asked before any view exists. */
+static void setUpWebProcessExtension(void);
+
 void GSWebSetUpNetworkSession(void);
 void GSWebSetUpNetworkSession(void)
 {
@@ -187,6 +190,7 @@ void GSWebSetUpNetworkSession(void)
     /* Kept with the cookies; off in WebKit until asked for. */
     if (!done) {
         done = YES;
+        setUpWebProcessExtension();
         webkit_website_data_manager_set_favicons_enabled(
             webkit_network_session_get_website_data_manager(webkit_network_session_get_default()), TRUE);
     }
@@ -196,6 +200,47 @@ void GSWebSetUpNetworkSession(void)
  * session, which all views of the application use. */
 static BOOL sPreventsCrossSiteTracking;
 static BOOL sBlocksThirdPartyCookies;
+static NSDictionary *sRequestHeaders;
+
+static GVariant *requestHeadersVariant(void)
+{
+    GVariantBuilder builder;
+    NSEnumerator *e = [sRequestHeaders keyEnumerator];
+    NSString *name;
+
+    g_variant_builder_init(&builder, G_VARIANT_TYPE("a{ss}"));
+    while ((name = [e nextObject])) {
+        g_variant_builder_add(&builder, "{ss}", [name UTF8String],
+                              [[sRequestHeaders objectForKey:name] UTF8String]);
+    }
+    return g_variant_builder_end(&builder);
+}
+
+/* The web process extension (GSWebProcessExtension.c) is installed next to
+ * this library, in WebProcessExtensions. */
+static void setUpWebProcessExtension(void)
+{
+    Dl_info info;
+    NSString *dir;
+
+    if (!dladdr((void *)setUpWebProcessExtension, &info) || !info.dli_fname) {
+        [NSException raise:NSInternalInconsistencyException
+                    format:@"WebView: cannot find the WebKit library's own path"];
+    }
+    /* The library may have been loaded through a link to it. */
+    dir = [[[[NSString stringWithUTF8String:info.dli_fname] stringByResolvingSymlinksInPath]
+              stringByDeletingLastPathComponent]
+              stringByAppendingPathComponent:@"WebProcessExtensions"];
+    if (![[NSFileManager defaultManager] fileExistsAtPath:
+            [dir stringByAppendingPathComponent:@"libGSWebProcessExtension.so"]]) {
+        [NSException raise:NSInternalInconsistencyException
+                    format:@"WebView: the web process extension is missing from %@", dir];
+    }
+    webkit_web_context_set_web_process_extensions_directory(webkit_web_context_get_default(),
+                                                            [dir fileSystemRepresentation]);
+    webkit_web_context_set_web_process_extensions_initialization_user_data(
+        webkit_web_context_get_default(), requestHeadersVariant());
+}
 
 static void applyCookiePolicy(WebKitNetworkSession *session)
 {
@@ -928,6 +973,24 @@ static void releasePrivateSession(void)
 + (BOOL)blocksThirdPartyCookies
 {
     return sBlocksThirdPartyCookies;
+}
+
++ (void)setAdditionalRequestHeaders:(NSDictionary *)headers
+{
+    WebKitWebContext *context = webkit_web_context_get_default();
+
+    ASSIGN(sRequestHeaders, [[headers copy] autorelease]);
+    GSWebSetUpNetworkSession();
+    /* For web processes still to come, and for those already running. */
+    webkit_web_context_set_web_process_extensions_initialization_user_data(context,
+                                                                           requestHeadersVariant());
+    webkit_web_context_send_message_to_all_extensions(context,
+        webkit_user_message_new("GSWebRequestHeaders", requestHeadersVariant()));
+}
+
++ (NSDictionary *)additionalRequestHeaders
+{
+    return sRequestHeaders ? sRequestHeaders : [NSDictionary dictionary];
 }
 
 - (id)initWithFrame:(NSRect)frameRect
