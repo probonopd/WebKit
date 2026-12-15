@@ -113,6 +113,7 @@ extern NSString *const WebContentRuleListErrorDomain;
 - (NSArray *)contentRuleLists;
 - (void)addUserScript:(WebUserScript *)script;
 - (NSArray *)userScripts;
+- (void)removeUserScript:(WebUserScript *)script;
 - (void)removeAllUserScripts;
 /* worldName nil: the page's own world. A name already taken, in any world,
  * raises NSInvalidArgumentException: WebKit tells messages apart by name

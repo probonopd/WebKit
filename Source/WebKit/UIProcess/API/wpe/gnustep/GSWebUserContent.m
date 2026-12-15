@@ -398,6 +398,12 @@ static void onRuleListRemoved(GObject *src, GAsyncResult *res, gpointer data)
     [_scripts addObject:script];
 }
 
+- (void)removeUserScript:(WebUserScript *)script
+{
+    webkit_user_content_manager_remove_script(_manager, [script _script]);
+    [_scripts removeObjectIdenticalTo:script];
+}
+
 - (NSArray *)userScripts
 {
     return [[_scripts copy] autorelease];
