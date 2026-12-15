@@ -291,6 +291,11 @@ extern NSString *const WebActionIsRedirectKey;
 - (BOOL)goForward;
 - (void)takeStringURLFrom:(id)sender;   /* target of a URL text field */
 
+/* The main page's source as the server sent it, handed to handler on the
+ * main thread; nil when there is none (an empty view, a page that failed).
+ * The page's document.characterSet tells its encoding. */
+- (void)fetchMainResourceData:(void (^)(NSData *data))handler;
+
 /* JavaScript */
 - (void)evaluateJavaScript:(NSString *)script
          completionHandler:(void (^)(NSString *result, NSError *error))handler;

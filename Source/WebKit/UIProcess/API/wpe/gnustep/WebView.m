@@ -2127,6 +2127,29 @@ static guint keysymForNSEvent(NSEvent *e)
 
 /* ---- JavaScript ---- */
 
+static void onResourceData(GObject *src, GAsyncResult *res, gpointer data)
+{
+    void (^handler)(NSData *) = data;
+    gsize length = 0;
+    guchar *bytes = webkit_web_resource_get_data_finish(WEBKIT_WEB_RESOURCE(src), res, &length, NULL);
+
+    handler(bytes ? [NSData dataWithBytes:bytes length:length] : nil);
+    g_free(bytes);
+    Block_release(handler);
+}
+
+- (void)fetchMainResourceData:(void (^)(NSData *data))handler
+{
+    WebKitWebResource *resource = (IMPL && IMPL->webView)
+        ? webkit_web_view_get_main_resource(IMPL->webView) : NULL;
+
+    if (!resource) {
+        handler(nil);
+        return;
+    }
+    webkit_web_resource_get_data(resource, NULL, onResourceData, Block_copy(handler));
+}
+
 typedef struct JSCallCtx { void (^handler)(NSString *, NSError *); } JSCallCtx;
 
 static void onJSFinished(GObject *src, GAsyncResult *res, gpointer data)
