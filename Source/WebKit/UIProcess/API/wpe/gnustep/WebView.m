@@ -2441,6 +2441,17 @@ static void onJSFinished(GObject *src, GAsyncResult *res, gpointer data)
     }
 }
 
+- (void)setPageZoom:(double)zoom
+{
+    if (IMPL && IMPL->webView)
+        webkit_web_view_set_zoom_level(IMPL->webView, zoom);
+}
+
+- (double)pageZoom
+{
+    return (IMPL && IMPL->webView) ? webkit_web_view_get_zoom_level(IMPL->webView) : 1.0;
+}
+
 /* ---- Text zoom ---- */
 
 - (void)makeTextLarger:(id)sender

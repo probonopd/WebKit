@@ -329,6 +329,12 @@ extern NSString *const WebActionIsRedirectKey;
 - (void)delete:(id)sender;
 - (NSString *)selectedText;   /* empty when nothing is selected */
 
+/* The page's zoom: 1.0 is its own size. It lays the page out again in
+ * fewer (or more) CSS pixels, as browsers zoom; it stays with the view
+ * from page to page until set again. */
+- (void)setPageZoom:(double)zoom;
+- (double)pageZoom;
+
 /* Text zoom */
 - (void)makeTextLarger:(id)sender;
 - (void)makeTextSmaller:(id)sender;
