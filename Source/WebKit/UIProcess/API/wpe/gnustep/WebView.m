@@ -513,6 +513,7 @@ static NSImage *imageFromWebKitImage(WebKitImage *image)
 {
     int w = webkit_image_get_width(image), h = webkit_image_get_height(image);
     guint stride = webkit_image_get_stride(image);
+    /* The image's own bytes, not a reference for us to drop. */
     GBytes *bytes = webkit_image_as_bytes(image);
     gsize length = 0;
     const unsigned char *src = g_bytes_get_data(bytes, &length);
@@ -521,7 +522,6 @@ static NSImage *imageFromWebKitImage(WebKitImage *image)
     NSImage *result;
 
     if (w <= 0 || h <= 0 || length < (gsize)stride * h) {
-        g_bytes_unref(bytes);
         return nil;
     }
     rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:w pixelsHigh:h
@@ -538,7 +538,6 @@ static NSImage *imageFromWebKitImage(WebKitImage *image)
             d[3] = s[3];
         }
     }
-    g_bytes_unref(bytes);
     result = [[[NSImage alloc] initWithSize:NSMakeSize(w, h)] autorelease];
     [result addRepresentation:rep];
     [rep release];
