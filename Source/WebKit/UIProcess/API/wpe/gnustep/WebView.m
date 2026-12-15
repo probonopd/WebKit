@@ -2403,6 +2403,32 @@ static void onJSFinished(GObject *src, GAsyncResult *res, gpointer data)
     return count;
 }
 
+- (NSArray *)_historyItemsFrom:(int)first step:(int)step limit:(int)limit
+{
+    NSMutableArray *items = [NSMutableArray array];
+    WebKitBackForwardList *list;
+    int i;
+
+    if (!IMPL || !IMPL->webView)
+        return items;
+    list = webkit_web_view_get_back_forward_list(IMPL->webView);
+    for (i = 0; i < limit; i++) {
+        WebKitBackForwardListItem *item =
+            webkit_back_forward_list_get_nth_item(list, first + i * step);
+        if (!item)
+            break;
+        [items addObject:[[[WebHistoryItem alloc] _initWithItem:item] autorelease]];
+    }
+    return items;
+}
+
+- (void)_goToHistoryItem:(WebHistoryItem *)item
+{
+    if (IMPL && IMPL->webView && item)
+        webkit_web_view_go_to_back_forward_list_item(IMPL->webView,
+            WEBKIT_BACK_FORWARD_LIST_ITEM([item _item]));
+}
+
 - (int)_forwardListCount
 {
     if (!IMPL || !IMPL->webView)
