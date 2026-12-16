@@ -95,6 +95,62 @@ static BOOL copyFromSHM(WPEBufferSHM *shm, NSBitmapImageRep *rep, WPERectangle r
     return YES;
 }
 
+/* The buffer's pixel (B,G,R,A in memory) as the frame keeps it (R,G,B,A). */
+static inline uint32_t swapRedBlue(uint32_t p)
+{
+    return (p & 0xff00ff00u) | ((p & 0xffu) << 16) | ((p >> 16) & 0xffu);
+}
+
+/* The bounding box of the pixels in which the buffer differs from rep, the
+ * frame on screen; NO when none does. For frames WebKit sends without
+ * damage: a composited animation (a pulsing dot on Wikipedia) recomposites
+ * the page sixty times a second without telling what moved, and copying and
+ * drawing the whole view for it kept a small machine busy. Comparing costs
+ * one pass over the frame; drawing it would cost several. */
+static BOOL changedRectFromSHM(WPEBufferSHM *shm, NSBitmapImageRep *rep, WPERectangle *changed)
+{
+    GBytes *bytes = wpe_buffer_shm_get_data(shm);
+    gsize srcLen = 0;
+    const unsigned char *src = bytes ? (const unsigned char *)g_bytes_get_data(bytes, &srcLen) : NULL;
+    guint stride = wpe_buffer_shm_get_stride(shm);
+    int w = (int)[rep pixelsWide], h = (int)[rep pixelsHigh];
+    const unsigned char *dst = [rep bitmapData];
+    int top = -1, bottom = -1, left = w, right = -1;
+
+    if (!src || (gsize)stride * h > srcLen) {
+        /* Unreadable: the whole frame, as without this check. */
+        *changed = (WPERectangle){0, 0, w, h};
+        return YES;
+    }
+    for (int y = 0; y < h; y++) {
+        const uint32_t *s = (const uint32_t *)(src + (size_t)y * stride);
+        const uint32_t *d = (const uint32_t *)(dst + (size_t)y * w * 4);
+        int x = 0, last = w - 1;
+
+        while (x < w && swapRedBlue(s[x]) == d[x]) {
+            x++;
+        }
+        if (x == w) {
+            continue;
+        }
+        /* From the right, only as far as what is known to change. */
+        while (last > MAX(x, right) && swapRedBlue(s[last]) == d[last]) {
+            last--;
+        }
+        if (top < 0) {
+            top = y;
+        }
+        bottom = y;
+        left = MIN(left, x);
+        right = MAX(right, last);
+    }
+    if (top < 0) {
+        return NO;
+    }
+    *changed = (WPERectangle){left, top, right - left + 1, bottom - top + 1};
+    return YES;
+}
+
 /* ---- What changed in a frame ----
  * A page that animates a few pixels (a blinking cursor, a meter) still
  * sends whole frames, many a second; converting and drawing all of each
@@ -1265,6 +1321,8 @@ static void releasePrivateSession(void)
     } else if (damage) {
         rects = (const WPERectangle *)damage->data;
         count = damage->len;
+    } else if (!changedRectFromSHM(WPE_BUFFER_SHM(buffer), IMPL->rep, &whole)) {
+        return;
     }
     for (guint i = 0; IMPL->rep && i < count; i++) {
         /* Damage is clipped to the frame: WebKit may round outward. */
