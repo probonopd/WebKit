@@ -7,6 +7,7 @@
 #import "GSWebDownloadInternal.h"
 #import "GSWebNotification.h"
 #import "GSWebUserContentInternal.h"
+#import "GSWebDMABuf.h"
 
 #include <wpe/webkit.h>
 #include <wpe/wpe-platform.h>
@@ -28,7 +29,8 @@ typedef struct GSWebViewImpl {
     NSInteger        optionChosen;        /* in the open <select> list; -1 for none */
     WebKitColorChooserRequest *colorRequest;   /* the <input type=color> being chosen */
     WPEView         *wpeView;
-    cairo_surface_t *frame;     /* current frame, cairo ARGB32 */
+    cairo_surface_t *frame;     /* current frame: ARGB32 copy, or a dma-buf's pixmap */
+    WPEBuffer       *frameBuffer; /* the dma-buf frame is, kept while shown */
     int              frameWidth, frameHeight;
     WebView         *owner;     /* unretained back-pointer */
     id               frameLoadDelegate;  /* unretained, per AppKit convention */
@@ -144,13 +146,21 @@ static BOOL changedRectFromSHM(WPEBufferSHM *shm, cairo_surface_t *frame, WPERec
     return YES;
 }
 
-/* Takes over surface. */
-static void setFrame(GSWebViewImpl *impl, cairo_surface_t *surface, int w, int h)
+/* Takes over surface; keeps buffer, when the frame is one of WebKit's, for
+ * as long as it is shown: its pixmap goes with it. */
+static void setFrame(GSWebViewImpl *impl, cairo_surface_t *surface, WPEBuffer *buffer, int w, int h)
 {
+    if (buffer) {
+        g_object_ref(buffer);
+    }
     if (impl->frame) {
         cairo_surface_destroy(impl->frame);
     }
+    if (impl->frameBuffer) {
+        g_object_unref(impl->frameBuffer);
+    }
     impl->frame = surface;
+    impl->frameBuffer = buffer;
     impl->frameWidth = w;
     impl->frameHeight = h;
 }
@@ -1150,6 +1160,7 @@ static void releasePrivateSession(void)
         NSLog(@"WebView: failed to create WPE headless display");
         return;
     }
+    GSWebDMABufConfigureDisplay(IMPL->display);
     /* The headless display reports no input devices, so pages would see
      * (pointer: none) and (hover: none). This view is driven by AppKit's
      * mouse and keyboard. */
@@ -1303,7 +1314,7 @@ static void releasePrivateSession(void)
             g_signal_handlers_disconnect_by_data(IMPL->wpeView, self);
         [IMPL->icon release];
         [[NSNotificationCenter defaultCenter] removeObserver:self];
-        setFrame(IMPL, NULL, 0, 0);
+        setFrame(IMPL, NULL, NULL, 0, 0);
         [IMPL->mainFrame release];
         [IMPL->backForwardList release];
         [IMPL->preferences release];
@@ -1334,17 +1345,34 @@ static void releasePrivateSession(void)
     WPERectangle whole = {0, 0, w, h};
     const WPERectangle *rects = &whole;
     guint count = 1;
+    BOOL shm = WPE_IS_BUFFER_SHM(buffer);
+    /* A new size, or a frame of the other kind, needs the whole frame;
+     * otherwise only what changed. */
+    BOOL whollyNew = !IMPL->frame || IMPL->frameWidth != w || IMPL->frameHeight != h
+                     || shm != (IMPL->frameBuffer == NULL);
 
-    if (!WPE_IS_BUFFER_SHM(buffer)) {
-        NSLog(@"WebView: non-SHM buffer received (DMA-BUF path not implemented)");
+    if (WPE_IS_BUFFER_DMA_BUF(buffer)) {
+        /* Shown where WebKit drew it: the buffer holds the whole frame. */
+        cairo_surface_t *surface = GSWebDMABufSurface(WPE_BUFFER_DMA_BUF(buffer));
+        if (!surface) {
+            if (damage) {
+                g_array_unref(damage);
+            }
+            return;
+        }
+        setFrame(IMPL, cairo_surface_reference(surface), buffer, w, h);
+        if (!whollyNew && damage) {
+            rects = (const WPERectangle *)damage->data;
+            count = damage->len;
+        }
+    } else if (!shm) {
+        NSLog(@"WebView: frame of unknown kind %s", G_OBJECT_TYPE_NAME(buffer));
         if (damage) {
             g_array_unref(damage);
         }
         return;
-    }
-    /* A new size needs the whole frame; otherwise only what changed. */
-    if (!IMPL->frame || IMPL->frameWidth != w || IMPL->frameHeight != h) {
-        setFrame(IMPL, newFrameSurface(w, h), w, h);
+    } else if (whollyNew) {
+        setFrame(IMPL, newFrameSurface(w, h), NULL, w, h);
     } else if (damage) {
         rects = (const WPERectangle *)damage->data;
         count = damage->len;
@@ -1359,7 +1387,7 @@ static void releasePrivateSession(void)
         if (x2 <= x1 || y2 <= y1)
             continue;
         r.x = x1; r.y = y1; r.width = x2 - x1; r.height = y2 - y1;
-        if (!copyFromSHM(WPE_BUFFER_SHM(buffer), IMPL->frame, r)) {
+        if (shm && !copyFromSHM(WPE_BUFFER_SHM(buffer), IMPL->frame, r)) {
             break;
         }
         /* The view is flipped: web and view coordinates are the same. */
@@ -2430,7 +2458,14 @@ static void onJSFinished(GObject *src, GAsyncResult *res, gpointer data)
         return nil;
     }
     int w = IMPL->frameWidth, h = IMPL->frameHeight;
-    cairo_surface_t *image = IMPL->frame;
+    /* Read back through cairo: a dma-buf frame is in the X server. */
+    cairo_surface_t *image = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
+    cairo_t *cr = cairo_create(image);
+    cairo_set_source_surface(cr, IMPL->frame, 0.0, 0.0);
+    cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
+    cairo_paint(cr);
+    cairo_destroy(cr);
+    cairo_surface_flush(image);
     int stride = cairo_image_surface_get_stride(image);
     NSBitmapImageRep *rep = [[NSBitmapImageRep alloc]
         initWithBitmapDataPlanes:NULL
@@ -2447,7 +2482,6 @@ static void onJSFinished(GObject *src, GAsyncResult *res, gpointer data)
     unsigned char *dst = [rep bitmapData];
 
     /* AppKit's bitmaps are R,G,B,A in memory; the frame is B,G,R,A. */
-    cairo_surface_flush(image);
     src = cairo_image_surface_get_data(image);
     for (int y = 0; y < h; y++) {
         const unsigned char *s = src + (size_t)y * stride;
@@ -2459,6 +2493,7 @@ static void onJSFinished(GObject *src, GAsyncResult *res, gpointer data)
             d[3] = s[3];
         }
     }
+    cairo_surface_destroy(image);
     return [rep autorelease];
 }
 

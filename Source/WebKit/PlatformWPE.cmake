@@ -669,6 +669,7 @@ if (ENABLE_WPE_GNUSTEP_API)
         UIProcess/API/wpe/gnustep/GSWebCertificate.m
         UIProcess/API/wpe/gnustep/GSWebDataSource.m
         UIProcess/API/wpe/gnustep/GSWebDataStore.m
+        UIProcess/API/wpe/gnustep/GSWebDMABuf.m
         UIProcess/API/wpe/gnustep/GSWebDownload.m
         UIProcess/API/wpe/gnustep/GSWebFrame.m
         UIProcess/API/wpe/gnustep/GSWebNotification.m
@@ -704,13 +705,17 @@ if (ENABLE_WPE_GNUSTEP_API)
         ${FORWARDING_HEADERS_DIR}/wpe
         ${WPE_INCLUDE_DIRS}
     )
-    # WebView paints frames with cairo, which GNUstep's backend draws with.
+    # WebView paints frames with cairo, which GNUstep's backend draws with,
+    # and hands dma-buf frames to the X server through DRI3.
     find_package(Cairo REQUIRED)
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(GSWEB_X11 REQUIRED IMPORTED_TARGET cairo-xlib-xrender x11-xcb xcb-dri3 xrender)
     target_link_libraries(WPEGNUstep
         PUBLIC
             GNUstep::GUI
         PRIVATE
             Cairo::Cairo
+            PkgConfig::GSWEB_X11
             GLib::GLib
             GLib::Object
             WebKit
