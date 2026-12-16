@@ -704,10 +704,13 @@ if (ENABLE_WPE_GNUSTEP_API)
         ${FORWARDING_HEADERS_DIR}/wpe
         ${WPE_INCLUDE_DIRS}
     )
+    # WebView paints frames with cairo, which GNUstep's backend draws with.
+    find_package(Cairo REQUIRED)
     target_link_libraries(WPEGNUstep
         PUBLIC
             GNUstep::GUI
         PRIVATE
+            Cairo::Cairo
             GLib::GLib
             GLib::Object
             WebKit

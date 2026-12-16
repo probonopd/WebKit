@@ -12,6 +12,8 @@
 #include <wpe/wpe-platform.h>
 #include <wpe/headless/wpe-headless.h>
 #include <xkbcommon/xkbcommon-keysyms.h>
+#include <cairo/cairo.h>
+#include <objc/runtime.h>
 #include <dlfcn.h>
 
 NSString * const WebViewProgressStartedNotification  = @"WebViewProgressStartedNotification";
@@ -26,7 +28,8 @@ typedef struct GSWebViewImpl {
     NSInteger        optionChosen;        /* in the open <select> list; -1 for none */
     WebKitColorChooserRequest *colorRequest;   /* the <input type=color> being chosen */
     WPEView         *wpeView;
-    NSBitmapImageRep *rep;      /* current frame, RGBA premultiplied */
+    cairo_surface_t *frame;     /* current frame, cairo ARGB32 */
+    int              frameWidth, frameHeight;
     WebView         *owner;     /* unretained back-pointer */
     id               frameLoadDelegate;  /* unretained, per AppKit convention */
     WebFrame        *mainFrame;
@@ -49,72 +52,60 @@ typedef struct GSWebViewImpl {
 
 #define IMPL ((GSWebViewImpl *)_impl)
 
-/* ---- SHM buffer -> NSBitmapImageRep ------------------------------------
- * WPE hands us premultiplied ARGB8888 little-endian, i.e. B,G,R,A in memory.
- * NSBitmapImageRep wants R,G,B,A, so swap the red and blue channels.
- * Stride may exceed width*4, so copy row by row.
+/* ---- SHM buffer -> frame ----------------------------------------------
+ * WPE hands us premultiplied ARGB8888 little-endian, which is what cairo's
+ * ARGB32 is on a little-endian machine: rows are copied as they are and the
+ * frame is painted with cairo directly. Going through an NSBitmapImageRep
+ * meant swapping red and blue here and swapping them back in the backend for
+ * every pixel drawn, which kept a small machine busy while scrolling.
  */
-static NSBitmapImageRep *newFrameRep(int w, int h)
+#if G_BYTE_ORDER != G_LITTLE_ENDIAN
+#error "WPE's ARGB8888 is cairo's ARGB32 only on little-endian machines"
+#endif
+
+static cairo_surface_t *newFrameSurface(int w, int h)
 {
-    return [[NSBitmapImageRep alloc]
-        initWithBitmapDataPlanes:NULL
-                      pixelsWide:w
-                      pixelsHigh:h
-                   bitsPerSample:8
-                 samplesPerPixel:4
-                        hasAlpha:YES
-                        isPlanar:NO
-                  colorSpaceName:NSDeviceRGBColorSpace
-                     bytesPerRow:w * 4
-                    bitsPerPixel:32];
+    return cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
 }
 
-/* Copies rectangle r of the buffer into rep, red and blue swapped. */
-static BOOL copyFromSHM(WPEBufferSHM *shm, NSBitmapImageRep *rep, WPERectangle r)
+/* Copies rectangle r of the buffer into the frame. */
+static BOOL copyFromSHM(WPEBufferSHM *shm, cairo_surface_t *frame, WPERectangle r)
 {
     GBytes *bytes = wpe_buffer_shm_get_data(shm);
     gsize srcLen = 0;
     const unsigned char *src = bytes ? (const unsigned char *)g_bytes_get_data(bytes, &srcLen) : NULL;
     guint stride = wpe_buffer_shm_get_stride(shm);
-    int w = (int)[rep pixelsWide], h = (int)[rep pixelsHigh];
-    unsigned char *dst = [rep bitmapData];
+    int h = cairo_image_surface_get_height(frame);
+    int dstStride = cairo_image_surface_get_stride(frame);
+    unsigned char *dst;
 
     if (!src || (gsize)stride * h > srcLen)
         return NO;
+    cairo_surface_flush(frame);
+    dst = cairo_image_surface_get_data(frame);
     for (int y = r.y; y < r.y + r.height; y++) {
-        const unsigned char *s = src + (size_t)y * stride + (size_t)r.x * 4;
-        unsigned char *d = dst + (size_t)y * w * 4 + (size_t)r.x * 4;
-        for (int x = 0; x < r.width; x++) {
-            d[0] = s[2];  /* R <- R (BGRA byte 2) */
-            d[1] = s[1];  /* G */
-            d[2] = s[0];  /* B <- B (BGRA byte 0) */
-            d[3] = s[3];  /* A */
-            s += 4; d += 4;
-        }
+        memcpy(dst + (size_t)y * dstStride + (size_t)r.x * 4,
+               src + (size_t)y * stride + (size_t)r.x * 4, (size_t)r.width * 4);
     }
+    cairo_surface_mark_dirty_rectangle(frame, r.x, r.y, r.width, r.height);
     return YES;
 }
 
-/* The buffer's pixel (B,G,R,A in memory) as the frame keeps it (R,G,B,A). */
-static inline uint32_t swapRedBlue(uint32_t p)
-{
-    return (p & 0xff00ff00u) | ((p & 0xffu) << 16) | ((p >> 16) & 0xffu);
-}
-
-/* The bounding box of the pixels in which the buffer differs from rep, the
+/* The bounding box of the pixels in which the buffer differs from the
  * frame on screen; NO when none does. For frames WebKit sends without
  * damage: a composited animation (a pulsing dot on Wikipedia) recomposites
  * the page sixty times a second without telling what moved, and copying and
  * drawing the whole view for it kept a small machine busy. Comparing costs
  * one pass over the frame; drawing it would cost several. */
-static BOOL changedRectFromSHM(WPEBufferSHM *shm, NSBitmapImageRep *rep, WPERectangle *changed)
+static BOOL changedRectFromSHM(WPEBufferSHM *shm, cairo_surface_t *frame, WPERectangle *changed)
 {
     GBytes *bytes = wpe_buffer_shm_get_data(shm);
     gsize srcLen = 0;
     const unsigned char *src = bytes ? (const unsigned char *)g_bytes_get_data(bytes, &srcLen) : NULL;
     guint stride = wpe_buffer_shm_get_stride(shm);
-    int w = (int)[rep pixelsWide], h = (int)[rep pixelsHigh];
-    const unsigned char *dst = [rep bitmapData];
+    int w = cairo_image_surface_get_width(frame), h = cairo_image_surface_get_height(frame);
+    int dstStride = cairo_image_surface_get_stride(frame);
+    const unsigned char *dst;
     int top = -1, bottom = -1, left = w, right = -1;
 
     if (!src || (gsize)stride * h > srcLen) {
@@ -122,19 +113,21 @@ static BOOL changedRectFromSHM(WPEBufferSHM *shm, NSBitmapImageRep *rep, WPERect
         *changed = (WPERectangle){0, 0, w, h};
         return YES;
     }
+    cairo_surface_flush(frame);
+    dst = cairo_image_surface_get_data(frame);
     for (int y = 0; y < h; y++) {
         const uint32_t *s = (const uint32_t *)(src + (size_t)y * stride);
-        const uint32_t *d = (const uint32_t *)(dst + (size_t)y * w * 4);
+        const uint32_t *d = (const uint32_t *)(dst + (size_t)y * dstStride);
         int x = 0, last = w - 1;
 
-        while (x < w && swapRedBlue(s[x]) == d[x]) {
+        while (x < w && s[x] == d[x]) {
             x++;
         }
         if (x == w) {
             continue;
         }
         /* From the right, only as far as what is known to change. */
-        while (last > MAX(x, right) && swapRedBlue(s[last]) == d[last]) {
+        while (last > MAX(x, right) && s[last] == d[last]) {
             last--;
         }
         if (top < 0) {
@@ -149,6 +142,38 @@ static BOOL changedRectFromSHM(WPEBufferSHM *shm, NSBitmapImageRep *rep, WPERect
     }
     *changed = (WPERectangle){left, top, right - left + 1, bottom - top + 1};
     return YES;
+}
+
+/* Takes over surface. */
+static void setFrame(GSWebViewImpl *impl, cairo_surface_t *surface, int w, int h)
+{
+    if (impl->frame) {
+        cairo_surface_destroy(impl->frame);
+    }
+    impl->frame = surface;
+    impl->frameWidth = w;
+    impl->frameHeight = h;
+}
+
+/* The cairo context the backend draws the current view with, or NULL when
+ * the current context is not a cairo one (a PostScript print job). The
+ * backend has no public accessor for it: its graphics state keeps it in the
+ * public ivar _ct. */
+@interface NSGraphicsContext (GSWebBackendGState)
+- (id)currentGState;
+@end
+
+static cairo_t *currentCairo(NSGraphicsContext *ctx)
+{
+    if (![ctx respondsToSelector:@selector(currentGState)]) {
+        return NULL;
+    }
+    id gstate = [ctx currentGState];
+    Ivar ct = gstate ? class_getInstanceVariable(object_getClass(gstate), "_ct") : NULL;
+    if (!ct) {
+        return NULL;
+    }
+    return *(cairo_t **)((char *)gstate + ivar_getOffset(ct));
 }
 
 /* ---- What changed in a frame ----
@@ -1278,7 +1303,7 @@ static void releasePrivateSession(void)
             g_signal_handlers_disconnect_by_data(IMPL->wpeView, self);
         [IMPL->icon release];
         [[NSNotificationCenter defaultCenter] removeObserver:self];
-        [IMPL->rep release];
+        setFrame(IMPL, NULL, 0, 0);
         [IMPL->mainFrame release];
         [IMPL->backForwardList release];
         [IMPL->preferences release];
@@ -1304,27 +1329,29 @@ static void releasePrivateSession(void)
 - (void)_bufferRendered:(void *)bufferPtr
 {
     WPEBuffer *buffer = (WPEBuffer *)bufferPtr;
-    if (!WPE_IS_BUFFER_SHM(buffer)) {
-        NSLog(@"WebView: non-SHM buffer received (DMA-BUF path not implemented)");
-        return;
-    }
     int w = wpe_buffer_get_width(buffer), h = wpe_buffer_get_height(buffer);
     GArray *damage = g_object_steal_qdata(G_OBJECT(IMPL->wpeView), damageQuark());
     WPERectangle whole = {0, 0, w, h};
     const WPERectangle *rects = &whole;
     guint count = 1;
 
+    if (!WPE_IS_BUFFER_SHM(buffer)) {
+        NSLog(@"WebView: non-SHM buffer received (DMA-BUF path not implemented)");
+        if (damage) {
+            g_array_unref(damage);
+        }
+        return;
+    }
     /* A new size needs the whole frame; otherwise only what changed. */
-    if (!IMPL->rep || [IMPL->rep pixelsWide] != w || [IMPL->rep pixelsHigh] != h) {
-        [IMPL->rep release];
-        IMPL->rep = newFrameRep(w, h);
+    if (!IMPL->frame || IMPL->frameWidth != w || IMPL->frameHeight != h) {
+        setFrame(IMPL, newFrameSurface(w, h), w, h);
     } else if (damage) {
         rects = (const WPERectangle *)damage->data;
         count = damage->len;
-    } else if (!changedRectFromSHM(WPE_BUFFER_SHM(buffer), IMPL->rep, &whole)) {
+    } else if (!changedRectFromSHM(WPE_BUFFER_SHM(buffer), IMPL->frame, &whole)) {
         return;
     }
-    for (guint i = 0; IMPL->rep && i < count; i++) {
+    for (guint i = 0; i < count; i++) {
         /* Damage is clipped to the frame: WebKit may round outward. */
         WPERectangle r = rects[i];
         int x1 = MAX(r.x, 0), y1 = MAX(r.y, 0);
@@ -1332,8 +1359,9 @@ static void releasePrivateSession(void)
         if (x2 <= x1 || y2 <= y1)
             continue;
         r.x = x1; r.y = y1; r.width = x2 - x1; r.height = y2 - y1;
-        if (!copyFromSHM(WPE_BUFFER_SHM(buffer), IMPL->rep, r))
+        if (!copyFromSHM(WPE_BUFFER_SHM(buffer), IMPL->frame, r)) {
             break;
+        }
         /* The view is flipped: web and view coordinates are the same. */
         [self setNeedsDisplayInRect:NSMakeRect(r.x, r.y, r.width, r.height)];
     }
@@ -1988,55 +2016,51 @@ static SEL credentialSelector(void)
 
 - (void)drawRect:(NSRect)dirty
 {
-    if (!IMPL || !IMPL->rep) {
+    if (!IMPL || !IMPL->frame) {
         [[NSColor whiteColor] set];
         NSRectFill(dirty);
         return;
     }
 
     NSRect b = [self bounds];
-    int w = (int)[IMPL->rep pixelsWide], h = (int)[IMPL->rep pixelsHigh];
+    int w = IMPL->frameWidth, h = IMPL->frameHeight;
     NSGraphicsContext *ctx = [NSGraphicsContext currentContext];
+    cairo_t *ct = currentCairo(ctx);
 
-    /* While the view is being resized the frame of the old size is shown
-     * stretched until WebKit sends one of the new size. */
-    if (w != (int)NSWidth(b) || h != (int)NSHeight(b)) {
+    if (!ct) {
+        /* A context without cairo gets the frame as an image. */
         [ctx saveGraphicsState];
         [self _concatFlipForHeight:NSHeight(b) atY:0.0];
-        [IMPL->rep drawInRect:NSMakeRect(0.0, 0.0, NSWidth(b), NSHeight(b))];
+        [[self currentFrameImageRep] drawInRect:NSMakeRect(0.0, 0.0, NSWidth(b), NSHeight(b))];
         [ctx restoreGraphicsState];
         return;
     }
 
-    /* Only what needs drawing, each part through a bitmap that points into
-     * the frame: drawing an image converts all of its pixels, so drawing the
-     * whole frame for a small change cost as much as a full one. */
+    /* The backend keeps the view's transform to itself and applies it per
+     * operation, as for its own images. The view is flipped, so in its
+     * coordinates the frame's rows run top to bottom as they do in memory. */
+    NSAffineTransformStruct m = [[ctx GSCurrentCTM] transformStruct];
+    cairo_matrix_t ctm;
+    cairo_matrix_init(&ctm, m.m11, m.m12, m.m21, m.m22, m.tX, m.tY);
+    cairo_save(ct);
+    cairo_transform(ct, &ctm);
+    cairo_new_path(ct);
+    /* Only what needs drawing: a small change costs a small upload. */
     const NSRect *rects;
     NSInteger count;
     [self getRectsBeingDrawn:&rects count:&count];
     for (NSInteger i = 0; i < count; i++) {
-        int x1 = MAX((int)floor(NSMinX(rects[i])), 0), y1 = MAX((int)floor(NSMinY(rects[i])), 0);
-        int x2 = MIN((int)ceil(NSMaxX(rects[i])), w), y2 = MIN((int)ceil(NSMaxY(rects[i])), h);
-        if (x2 <= x1 || y2 <= y1)
-            continue;
-        unsigned char *origin = [IMPL->rep bitmapData] + (size_t)y1 * w * 4 + (size_t)x1 * 4;
-        NSBitmapImageRep *part = [[NSBitmapImageRep alloc]
-            initWithBitmapDataPlanes:&origin
-                          pixelsWide:x2 - x1
-                          pixelsHigh:y2 - y1
-                       bitsPerSample:8
-                     samplesPerPixel:4
-                            hasAlpha:YES
-                            isPlanar:NO
-                      colorSpaceName:NSDeviceRGBColorSpace
-                         bytesPerRow:w * 4
-                        bitsPerPixel:32];
-        [ctx saveGraphicsState];
-        [self _concatFlipForHeight:y2 - y1 atY:y1];
-        [part drawInRect:NSMakeRect(x1, 0.0, x2 - x1, y2 - y1)];
-        [ctx restoreGraphicsState];
-        [part release];
+        cairo_rectangle(ct, NSMinX(rects[i]), NSMinY(rects[i]), NSWidth(rects[i]), NSHeight(rects[i]));
     }
+    /* While the view is being resized the frame of the old size is shown
+     * stretched until WebKit sends one of the new size. */
+    if (w != (int)NSWidth(b) || h != (int)NSHeight(b)) {
+        cairo_scale(ct, NSWidth(b) / w, NSHeight(b) / h);
+    }
+    cairo_set_source_surface(ct, IMPL->frame, 0.0, 0.0);
+    cairo_set_operator(ct, CAIRO_OPERATOR_SOURCE);
+    cairo_fill(ct);
+    cairo_restore(ct);
 }
 
 /* This view is flipped so that AppKit event coordinates line up with web
@@ -2402,8 +2426,40 @@ static void onJSFinished(GObject *src, GAsyncResult *res, gpointer data)
 
 - (NSBitmapImageRep *)currentFrameImageRep
 {
-    /* A copy: the view updates its own in place as frames arrive. */
-    return (IMPL && IMPL->rep) ? [[IMPL->rep copy] autorelease] : nil;
+    if (!IMPL || !IMPL->frame) {
+        return nil;
+    }
+    int w = IMPL->frameWidth, h = IMPL->frameHeight;
+    cairo_surface_t *image = IMPL->frame;
+    int stride = cairo_image_surface_get_stride(image);
+    NSBitmapImageRep *rep = [[NSBitmapImageRep alloc]
+        initWithBitmapDataPlanes:NULL
+                      pixelsWide:w
+                      pixelsHigh:h
+                   bitsPerSample:8
+                 samplesPerPixel:4
+                        hasAlpha:YES
+                        isPlanar:NO
+                  colorSpaceName:NSDeviceRGBColorSpace
+                     bytesPerRow:w * 4
+                    bitsPerPixel:32];
+    const unsigned char *src;
+    unsigned char *dst = [rep bitmapData];
+
+    /* AppKit's bitmaps are R,G,B,A in memory; the frame is B,G,R,A. */
+    cairo_surface_flush(image);
+    src = cairo_image_surface_get_data(image);
+    for (int y = 0; y < h; y++) {
+        const unsigned char *s = src + (size_t)y * stride;
+        unsigned char *d = dst + (size_t)y * w * 4;
+        for (int x = 0; x < w; x++, s += 4, d += 4) {
+            d[0] = s[2];
+            d[1] = s[1];
+            d[2] = s[0];
+            d[3] = s[3];
+        }
+    }
+    return [rep autorelease];
 }
 
 /* ---- Editing and the pasteboard ------------------------------------------
