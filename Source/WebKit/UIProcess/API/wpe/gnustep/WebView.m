@@ -2268,12 +2268,13 @@ static guint keysymForNSEvent(NSEvent *e)
      * clicks rather than as precise pixels, WebKit scrolls by its own line
      * step for the view's size and animates the scroll, as with a wheel in
      * other browsers; precise deltas are meant for touchpads and are
-     * applied at once, which jumps. AppKit's deltas are positive towards
-     * the top and left, WPE's towards the bottom and right; the system's
-     * scroll direction is already in AppKit's. */
+     * applied at once, which jumps. WPE counts wheel clicks the way
+     * AppKit does, so the deltas pass unchanged and a page scrolls the way
+     * the desktop's scroll views do for the same wheel, whatever direction
+     * the system sets. */
     WPEEvent *ev = wpe_event_scroll_new(IMPL->wpeView, WPE_INPUT_SOURCE_MOUSE,
         timeFromNSEvent(e), modifiersFromNSEvent(e),
-        -[e deltaX], -[e deltaY],
+        [e deltaX], [e deltaY],
         FALSE /* precise */, FALSE /* is_stop */, p.x, p.y);
     if (!ev) return;
     wpe_view_event(IMPL->wpeView, ev);
