@@ -36,7 +36,21 @@
 #include "VivanteSuperTiledTextureInlines.h"
 #include <epoxy/egl.h>
 #include <fcntl.h>
+#if OS(LINUX)
 #include <linux/dma-buf.h>
+#else
+// FreeBSD's DRM drivers (drm-kmod) implement Linux's dma-buf sync ioctl with
+// the request encoded by FreeBSD's own _IOW, as the v4l_compat headers have it.
+#include <sys/ioccom.h>
+struct dma_buf_sync {
+    uint64_t flags;
+};
+#define DMA_BUF_SYNC_READ (1 << 0)
+#define DMA_BUF_SYNC_WRITE (2 << 0)
+#define DMA_BUF_SYNC_START (0 << 2)
+#define DMA_BUF_SYNC_END (1 << 2)
+#define DMA_BUF_IOCTL_SYNC _IOW('b', 0, struct dma_buf_sync)
+#endif
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <unistd.h>

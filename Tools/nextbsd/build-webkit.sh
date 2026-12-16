@@ -60,7 +60,7 @@ phase_setup() {
     clang --version | head -1
     note "SDK $S ($NEXTBSD_TARGET)"
     [ -f "$S/BUILD-INFO" ] && sed 's/^/      sdk: /' "$S/BUILD-INFO"
-    for t in glib-2.0 libsoup-3.0 gstreamer-1.0 harfbuzz-icu libwebp epoxy libxml-2.0 icu-uc; do
+    for t in glib-2.0 libsoup-3.0 gstreamer-1.0 harfbuzz-icu libwebp epoxy gbm libxml-2.0 icu-uc; do
         note "pkgconf: $t $(pkgconf --modversion $t)"
     done
     [ -x /System/Library/Tools/gnustep-config ] || fail "no gnustep-config in the SDK's /System"
@@ -76,8 +76,11 @@ phase_configure() {
     #    (U_DISABLE_RENAMING), headers in /usr/include/icucore;
     #  - WebRTC and media stream on, with the in-tree libwebrtc (its ALSA
     #    audio device is Linux-only; libevent and Opus come from
-    #    nextbsd-webkit-support); Wayland, DRM and GBM platforms off (the
+    #    nextbsd-webkit-support); Wayland and DRM platforms off (the
     #    GNUstep view uses the headless platform);
+    #  - GBM on: without it the web process only ever hands frames over in
+    #    shared memory, which the UI process then copies on the CPU; with it
+    #    they come as dma-bufs the GNUstep view shows through the X server;
     #  - the system allocator (bmalloc/libpas aren't ported to FreeBSD here);
     #  - installed under /System like the rest of GNUstep.
     cmake -S "$SRC" -B "$BUILD" -G Ninja \
@@ -90,7 +93,7 @@ phase_configure() {
         -DENABLE_WPE_PLATFORM_HEADLESS=ON -DENABLE_WPE_GNUSTEP_API=ON \
         -DENABLE_WPE_LEGACY_API=OFF -DENABLE_WPE_QT_API=OFF \
         -DENABLE_WPE_PLATFORM_WAYLAND=OFF -DENABLE_WPE_PLATFORM_DRM=OFF \
-        -DUSE_GBM=OFF -DUSE_LIBDRM=ON \
+        -DUSE_GBM=ON -DUSE_LIBDRM=ON \
         -DENABLE_WEBDRIVER=OFF \
         -DUSE_GSTREAMER=ON -DENABLE_VIDEO=ON -DENABLE_WEB_AUDIO=ON \
         -DENABLE_MEDIA_SOURCE=ON -DENABLE_MEDIA_STREAM=ON -DENABLE_WEB_RTC=ON \
